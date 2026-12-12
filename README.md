@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.11.1.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.11.2.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -100,6 +100,3 @@ The handshake move is sent straight to the server (not through the keys), and ch
 
 - `mod/src/main/java/com/duelsync/core/`: duel logic and a tiny MQTT client, plain Java with no Minecraft code
 - `mod/src/main/java/com/duelsync/`: Minecraft glue (commands, chat/title hooks, config)
-
-### Recognising your partner from packets (2.11)
-When you join a game, the server sends the tab list and the players who spawn in. Each player's entry carries their account id and skin, even when the name is hidden. The two mods tell each other their account id and skin, and if your partner shows up in those packets, it's a match straight away: no waiting for chunks or for the handshake move. If the server hides those too, the move still works as before. The debug log has a `Tab list` line for every game showing what the server sent (`=me` / `myskin` mean your own real id/skin came through, so this check can work).

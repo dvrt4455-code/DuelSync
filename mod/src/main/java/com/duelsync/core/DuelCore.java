@@ -65,10 +65,6 @@ public final class DuelCore {
         void armLeave(int seq, long atMillis, String command, boolean toLobby);
         /** Cancel the leave timer (we're staying). */
         void disarmLeave();
-        /** Our own account id and skin hash (to recognise each other from packets), or nulls. */
-        default String[] myIdentity() { return new String[]{null, null}; }
-        /** The partner's account id and skin hash, to look for in the game's packets (null = stop). */
-        default void setPartnerIdentity(String uid, String skin) {}
     }
 
     /** How messages reach other players. */
@@ -160,8 +156,6 @@ public final class DuelCore {
     private long nextHeartbeat;
     private String myCode;
     private String opponentCode;
-    /** Seen the partner in this game's packets (tab list / spawn), for this try. */
-    private int packetSeenSeq = -1;
     /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
     private boolean switchMarkers;
     private boolean awaitingSwitch;
@@ -552,11 +546,6 @@ public final class DuelCore {
 
             case "code":
                 if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
-                if (fromOpponent && (!m.str("uid").isEmpty() || !m.str("skin").isEmpty())) {
-                    String uid = m.str("uid").isEmpty() ? null : m.str("uid");
-                    String skin = m.str("skin").isEmpty() ? null : m.str("skin");
-                    p.setPartnerIdentity(uid, skin);
-                }
                 return;
 
             // ---- host -> player
@@ -1144,7 +1133,6 @@ public final class DuelCore {
 
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
-        if (packetSeenSeq == seq && spot == Spot.IN_GAME) return true;
         if (worldReady && spot == Spot.IN_GAME && p.opponentPresent(opponent)) return true;
         // Only bursts seen in THIS game: "Sending you to" arrives before the old world is gone.
         long since = Math.max(landedAt, worldReadyAt);
@@ -1178,11 +1166,7 @@ public final class DuelCore {
 
     private void shareCode() {
         if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
-        Msg msg = Msg.of("code").put("code", myCode);
-        String[] me = p.myIdentity();
-        if (me != null && me[0] != null) msg.put("uid", me[0]);
-        if (me != null && me[1] != null) msg.put("skin", me[1]);
-        send(msg);
+        send(Msg.of("code").put("code", myCode));
     }
 
     private boolean followerWaits() {
@@ -1551,15 +1535,6 @@ public final class DuelCore {
         }
     }
 
-    /** The partner showed up in this game's packets (tab list / spawn): proof they're here. */
-    public void onPartnerPacket(String how, long arrivedAt) {
-        if (!switchMarkers || state != State.ACTIVE || spot != Spot.IN_GAME || awaitingSwitch || packetSeenSeq == seq) return;
-        packetSeenSeq = seq;
-        dbg("Found " + opponent + " " + how + " (" + (arrivedAt - landedAt) + "ms after landing)");
-        if (!seenReported) reportSeen();
-        updateLeaveTimer(now());
-    }
-
     /** For the packet reader's log: are we in a duel game right now? */
     public boolean isInGame() {
         return state == State.ACTIVE && spot == Spot.IN_GAME;
@@ -1649,7 +1624,6 @@ public final class DuelCore {
         queueAfterRejoin = false;
         myCode = null;
         opponentCode = null;
-        p.setPartnerIdentity(null, null);
         holdSeq = -1;
         hubDodgeAt = -1;
         countdownZeroAt = -1;
