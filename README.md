@@ -5,26 +5,20 @@ Challenge another DuelSync player. The mod queues you both and keeps requeueing 
 
 ```
 /ds challenge Bob [op|boxing] [repeat]  -> Bob gets a clickable [ACCEPT] [DECLINE]
-Bob accepts                  -> both mods run the mode's /play command
-"Sending you to mini183AK!"  -> both mods compare server names
-  different servers          -> both leave at the 2s countdown mark and requeue
-  same server                -> each mod confirms the opponent is IN its own game:
-                                - secret handshake move: one quick burst of jump + 2-3 shift
-                                  taps + 1-2 arm swings (random per duel, only the two mods
-                                  know it), with a fixed rhythm; each mod watches the other
-                                  players for the opponent's exact burst
-                                  (works even when the server hides names before the match)
-                                - or the opponent's name in the scoreboard / loaded players
-                                - different map names in the sidebar = different match
-                                - countdown started but the opponent hasn't landed anywhere
-                                  = different match (decided in ~1s)
-both /play commands are timed to go out at the same moment (relay delay measured);
-when one player dodges a wrong match, the other leaves at the same time
-     opponent confirmed      -> "Matched with Bob!"  (never leaves a game the opponent is in)
-     not found               -> backup: compare countdown timing; leave at 2s if it's another duel
-dodging and server says "Woah there, slow down!" -> disconnect, reconnect, queue again and carry on
-repeat mode                  -> when the game ends ("Accuracy" stats / "won the duel!"),
-                                both queue the next round automatically. /ds stop to end.
+Bob accepts      -> both mods queue at the same moment (relay delay measured)
+
+Each time you land in a game, the mods work out where everyone is:
+  - both in the SAME game          -> confirmed by a secret handshake move (jump + 2-3 shift taps
+                                      + 1-2 swings, random per duel), or by name if visible
+                                      -> "Matched with Bob!"  (a confirmed game is never dodged)
+  - you're in a random's game      -> countdown started but your partner isn't with you
+                                      (different server / map / no countdown for them) -> dodge at 2s
+  - you're alone in an empty game  -> stay and hold it open; your partner queues to join you
+  - both alone in different games  -> the one who landed later leaves to find the other
+  - follower dodged                -> waits in /hub (followerWait=hub) until the opener holds an
+                                      open game, so only one of you is searching at a time
+dodging and the server says "Woah there, slow down!" -> disconnect, reconnect, carry on
+repeat mode      -> when the game ends, the next round starts automatically. /ds stop to end.
 ```
 
 The challenger's mod makes the decisions for that duel. The other mod reports what it sees.
@@ -36,7 +30,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.5.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.6.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -77,7 +71,10 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `syncToleranceMs2` | `800` | Backup check only: how close both players' countdowns must be |
 | `handshakeMove` | `true` | The handshake move. Your character jumps, taps shift and swings for about a second after landing |
 | `mapCheck` / `mapPattern` | `true` / `Map: (.+)` | Read the map from the sidebar; different maps = dodge |
-| `maxAttempts` | `15` | Give up after this many requeues |
+| `maxTries` | `30` | Give up after this many dodges in one round |
+| `strategy` | `hybrid` | `hybrid` = start together, then hold/join open games; `opener` = challenger opens first |
+| `followerWait2` | `hub` | Where the follower waits after a dodge: `hub`, `reconnect`, or `none` (requeue right away) |
+| `hubCommand` | `/hub` | |
 | `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
 | `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |
 | `rejoinQueueDelaySeconds` | `3` | Wait after rejoining before queueing again |

@@ -30,6 +30,7 @@ public class DuelConfig {
     public final boolean sounds;
     public final Pattern mapPattern;
     public static final String DEFAULT_MAP = "(?i)\\bMap: ?(.+)";
+    public static final String DEFAULT_HUB_CONFIRM = "(?i)are you sure.*type /\\w+ again";
     public final DuelCore.Settings core = new DuelCore.Settings();
 
     public DuelConfig(File file) {
@@ -106,8 +107,22 @@ public class DuelConfig {
                 "Compare map names from the scoreboard sidebar: different maps = different matches, so dodge.");
         mapPattern = compile(c.getString("mapPattern", "duels", DEFAULT_MAP,
                 "Regex for the map line in the scoreboard sidebar. Group 1 = map name."), DEFAULT_MAP);
-        core.maxAttempts = c.getInt("maxAttempts", "duels", 15, 1, 100,
-                "Give up after this many requeues.");
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("maxAttempts");
+        core.maxAttempts = c.getInt("maxTries", "duels", 25, 1, 200,
+                "Give up after this many dodges in one round.");
+        core.strategy = c.getString("strategy", "duels", "hybrid",
+                "hybrid = one player opens a game and holds it, the other joins it (best when players wait in open games). "
+                        + "together = both always queue at the same moment.",
+                new String[]{"hybrid", "together"});
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("followerWait");
+        core.followerWait = c.getString("followerWait2", "duels", "hub",
+                "After the follower dodges a wrong match: hub (default) = go to the hub and wait "
+                        + "until the opener holds an open game; reconnect = disconnect/reconnect and wait; none = requeue right away.",
+                new String[]{"none", "hub", "reconnect"});
+        core.hubCommand = c.getString("hubCommand", "duels", "/hub",
+                "Command to leave a game without queueing (used by followerWait=hub).");
+        core.hubConfirmPattern = compile(c.getString("hubConfirmPattern", "duels", DEFAULT_HUB_CONFIRM,
+                "If the server asks to confirm leaving, the hub command is sent again."), DEFAULT_HUB_CONFIRM);
         core.syncToleranceMs = c.getInt("syncToleranceMs2", "duels", 800, 50, 3000,
                 "Backup check only (the main check is seeing the opponent in your game): max gap (ms) between both "
                         + "players seeing the same countdown number to count as the same match.");

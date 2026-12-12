@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -14,9 +15,19 @@ import java.util.regex.Pattern;
 /**
  * All the duel logic, with no Minecraft code in it (so it can be tested on its own).
  *
- * Players talk through a public MQTT relay: each player listens on "<prefix>/<their name>".
- * The challenger's mod is the "host" for that duel: it compares the servers and the countdowns
- * and tells both players when to requeue. The other player's mod just reports what it sees.
+ * Players talk through public MQTT relays: each player listens on "<channel>/<their name>".
+ * The challenger's mod is the "host" (referee) of the duel. Both mods report what they see
+ * (where they landed, the countdown, the handshake move, the map); the host decides who
+ * should stay, who should dodge, and when it's a match.
+ *
+ * Strategy ("hybrid", the default):
+ *   - The host queues first and tries to land alone in an empty game, then holds it open.
+ *   - The other player queues once someone holds an open game, to join it.
+ *   - Whoever is in a random player's game (countdown started without the partner) dodges.
+ *   - Whoever is alone in an empty game stays; if both are alone in different empty games,
+ *     the one who landed later leaves to look for the other.
+ *   - With followerWait=hub/reconnect, the follower waits outside the queue after a dodge,
+ *     so only one player is ever searching.
  *
  * Everything runs on one thread: call {@link #tick()} every client tick. Network messages are
  * queued by {@link #receive(String)} (any thread) and handled inside tick().
@@ -25,16 +36,8 @@ public final class DuelCore {
 
     /** What the core needs from the game. */
     public interface Platform {
-        /** Run a queue command (e.g. /play duels_op_duel). Return false if not on a server. */
+        /** Send a chat command (e.g. /play duels_op_duel or /hub). Return false if not on a server. */
         boolean runQueueCommand(String command);
-        /** Is this player in our current game (scoreboard team or loaded in the world)? */
-        boolean opponentPresent(String name);
-        /** Perform the handshake move with this code ("taps,swings"), repeating; null = stop. */
-        void setSignal(String code);
-        /** Has some other player in our world just done the handshake move with this code? */
-        boolean sawSignal(String code);
-        /** The map name shown in our game (scoreboard sidebar), or null if not known. */
-        String currentMap();
         void info(String text);
         void note(String text);   // less important, shown gray
         void error(String text);
@@ -45,6 +48,14 @@ public final class DuelCore {
         boolean disconnect();
         /** Connect again to the server we just left. */
         void reconnect();
+        /** Is this player in our current game (scoreboard team or loaded in the world)? */
+        boolean opponentPresent(String name);
+        /** Perform the handshake move with this code ("taps,swings"), repeating; null = stop. */
+        void setSignal(String code);
+        /** Has some other player in our world just done the handshake move with this code? */
+        boolean sawSignal(String code);
+        /** The map name shown in our game (scoreboard sidebar), or null if not known. */
+        String currentMap();
     }
 
     /** How messages reach other players. */
@@ -57,29 +68,33 @@ public final class DuelCore {
         /** mode name -> queue command, e.g. "op" -> "/play duels_op_duel" */
         public Map<String, String> modes = new LinkedHashMap<>();
         public String defaultMode = "op";
-        /** Line that means the game is over (end-of-game stats or "won the duel!"). */
+        /**
+         * How a round starts: "hybrid" (both queue at the same moment, then whoever is alone in an empty
+         * game holds it and the other comes to it) or "opener" (the host queues first and the other
+         * player only queues once the host holds an open game).
+         */
+        public String strategy = "hybrid";
+        /** Where the follower waits after a dodge: "none" (requeue right away), "hub", or "reconnect". */
+        public String followerWait = "hub";
+        public String hubCommand = "/hub";
+        public Pattern hubConfirmPattern;
+        /** Landed with no countdown for this long = alone in an empty game. */
+        public long openCheckMs = 600;
+        /** Countdown started but the opponent isn't with us within this long = wrong game. */
+        public long landGraceMs = 1_200;
+        public long syncLeadMs = 250;
+
         public Pattern gameEndPattern;
         public long repeatDelayMs = 3_000;
-        /** Wait this long after landing before trusting the scoreboard/world (old server's data is cleared). */
         public long presenceDelayMs = 1_500;
-        /** Handshake move: works even when the server hides real names before the match. */
         public boolean sneakSignal = true;
-        public long signalStartDelayMs = 0;
-        /** Countdown started but the opponent hasn't landed anywhere within this long = not in our game. */
-        public long landGraceMs = 1_200;
-        /** Extra margin when scheduling both /play commands for the same moment. */
-        public long syncLeadMs = 250;
-        /** Compare map names: different maps = different matches. */
         public boolean mapCheck = true;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         public int leaveAtSeconds = 2;
         public long leaveFallbackMs = 10_000;
-        public int maxAttempts = 15;
-        public long requeueDelayMs = 2_500;
-        public long reportWindowMs = 10_000;
-        public long attemptTimeoutMs = 60_000;
-        public long verifyTimeoutMs = 20_000;
+        /** Give up after this many dodges/requeues in one round. */
+        public int maxAttempts = 30;
         public long syncToleranceMs = 800;
         public long inviteTimeoutMs = 60_000;
         public long deliveryTimeoutMs = 8_000;
@@ -93,77 +108,102 @@ public final class DuelCore {
         public int maxReconnectTries = 3;
     }
 
-    private enum State { IDLE, OUTGOING, QUEUEING, PLAYING }
-    private enum Phase { QUEUE, VERIFY }
+    private enum State { IDLE, OUTGOING, ACTIVE, PLAYING }
+    /** Where this player is in the matchmaking loop. */
+    private enum Spot { STANDBY, QUEUED, IN_GAME }
     private enum Reconnect { NONE, DISCONNECT_NEXT_TICK, WAITING, CONNECTING }
 
     private final Platform p;
     private final Transport net;
     private final Settings s;
-    private String me;      // our name as shown
-    private String meKey;   // lowercase
+    private String me;
+    private String meKey;
     private final ConcurrentLinkedQueue<String> inbox = new ConcurrentLinkedQueue<>();
     private final SecureRandom random = new SecureRandom();
+    private final LinkedHashSet<String> seenIds = new LinkedHashSet<>();
 
     // ---- duel (both roles)
     private State state = State.IDLE;
     private boolean host;
     private String duelId;
     private String opponent;
-    private long lastHeard;
-    private long nextHeartbeat;
     private String mode;
     private boolean repeat;
     private int round;
-    private String myPattern;
-    private String opponentPattern;
-    private boolean mapReported;
-    private final Map<String, String> maps = new HashMap<>();
+    private long lastHeard;
+    private long nextHeartbeat;
+    private String myCode;
+    private String opponentCode;
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
     private long deliveryDeadline;
     private long inviteDeadline;
 
-    // ---- player side
-    private int attempt;
-    private boolean awaitingReport;
-    private boolean inServer;
+    // ---- this player
+    private Spot spot = Spot.STANDBY;
+    private int seq;                  // how many times we've queued/left this duel
+    private long landedAt;
+    private String landedServer;
     private boolean pendingLeave;
+    private boolean pendingToLobby;
     private int lastTickSent = -1;
     private int lastCountdownSec = -1;
     private long lastCountdownAt;
-    private long landedAt;
-    private String landedServer;
     private boolean seenReported;
+    private boolean mapReported;
+    private boolean dodging;
+    private boolean hubPending;
+    /** The host says this game is very likely right (same server, map and countdown): don't self-dodge. */
+    private int holdSeq = -1;
     private final List<long[]> taskTimes = new ArrayList<>();
     private final List<Runnable> tasks = new ArrayList<>();
 
-    // ---- referee (host only)
-    private int refAttempt;
-    private Phase phase;
-    private String refServer;
-    private final Map<String, String> reports = new HashMap<>();
-    private final Map<String, Map<Integer, Long>> ticks = new HashMap<>();
-    private long refDeadline;
-    private Runnable refDeadlineAction;
-    private long rttMs = -1;
-    private int roundFirstAttempt = 1;
-    private boolean startPending;
-    /** The next "queue" should make an in-game player leave right away (partner already left). */
-    private boolean leaveNowFlag;
-    private long startPendingUntil;
-    private boolean nextRoundScheduled;
-    private int pingsLeft;
-    private long nextPingAt;
-
-    // ---- reconnect after "slow down"
+    // ---- reconnect after "slow down" (or followerWait=reconnect)
     private Reconnect reconnect = Reconnect.NONE;
     private long reconnectAt;
     private int reconnectTries;
     private boolean queueAfterRejoin;
-    /** The last queue command was us leaving (dodging) a wrong match. */
-    private boolean dodging;
+
+    // ---- referee (host only)
+    private static final class Rec {
+        int seq;
+        boolean standby = true;
+        boolean landed;
+        String server;
+        long landedAt;
+        long countdownAt = -1;
+        final Map<Integer, Long> ticks = new HashMap<>();
+        String map;
+        boolean seen;
+        int commandedSeq = -1;
+        long commandedAt;
+        boolean held;
+
+        void reset(int newSeq, boolean nowStandby) {
+            seq = newSeq;
+            standby = nowStandby;
+            landed = false;
+            server = null;
+            countdownAt = -1;
+            ticks.clear();
+            map = null;
+            seen = false;
+            commandedSeq = -1;
+            held = false;
+        }
+    }
+    private final Rec mine = new Rec();
+    private final Rec theirs = new Rec();
+    private int attempts;
+    private boolean matchedThisRound;
+    private boolean nextRoundScheduled;
+    private long nextRoundAt;
+    private long rttMs = -1;
+    private int pingsLeft;
+    private long nextPingAt;
+    private boolean startPending;
+    private long startPendingUntil;
 
     // ---- /ds ping
     private String probeTarget;
@@ -187,10 +227,7 @@ public final class DuelCore {
         return me;
     }
 
-    /**
-     * The player switched Minecraft accounts. Any duel or invite belongs to the old account,
-     * so it's cancelled. (The caller moves the relay subscription to the new name.)
-     */
+    /** The player switched Minecraft accounts: any duel or invite belonged to the old account. */
     public void setName(String newName) {
         if (newName == null || newName.equals(me)) return;
         if (state != State.IDLE) endLocal("You switched accounts, so the duel was cancelled.", true);
@@ -207,12 +244,17 @@ public final class DuelCore {
         return prefix + "/" + name.toLowerCase();
     }
 
-    /** Message ids seen recently (the same message can arrive through more than one relay). */
-    private final java.util.LinkedHashSet<String> seenIds = new java.util.LinkedHashSet<>();
-
     /** Called from the network thread. */
     public void receive(String payload) {
         if (payload != null && payload.length() < 4096) inbox.add(payload);
+    }
+
+    public boolean isIdle() {
+        return state == State.IDLE;
+    }
+
+    public boolean isReconnecting() {
+        return reconnect != Reconnect.NONE;
     }
 
     // =====================================================================================
@@ -228,7 +270,7 @@ public final class DuelCore {
                 Msg msg = Msg.decode(raw);
                 String mid = msg.str("mid");
                 if (!mid.isEmpty()) {
-                    if (!seenIds.add(mid)) continue; // duplicate from another relay
+                    if (!seenIds.add(mid)) continue; // same message through another relay
                     if (seenIds.size() > 500) {
                         Iterator<String> it = seenIds.iterator();
                         it.next();
@@ -241,23 +283,7 @@ public final class DuelCore {
             }
         }
 
-        // player-side scheduled actions
-        if (!tasks.isEmpty()) {
-            List<Runnable> due = new ArrayList<>();
-            Iterator<long[]> ti = taskTimes.iterator();
-            Iterator<Runnable> ri = tasks.iterator();
-            while (ti.hasNext()) {
-                long[] t = ti.next();
-                Runnable r = ri.next();
-                if (t[0] <= now) {
-                    due.add(r);
-                    ti.remove();
-                    ri.remove();
-                }
-            }
-            for (Runnable r : due) r.run();
-        }
-
+        runDueTasks(now);
         tickReconnect(now);
 
         if (probeTarget != null && now - probeSentAt > 5_000) {
@@ -268,8 +294,8 @@ public final class DuelCore {
 
         if (state == State.OUTGOING) {
             if (!delivered && now >= deliveryDeadline) {
-                endLocal(opponent + " didn't respond. They're offline, don't have DuelSync running, or are on a different build. "
-                        + "Try /ds ping " + opponent + ".", true);
+                endLocal(opponent + " didn't respond. They're offline, don't have DuelSync running, or are on a "
+                        + "different build. Try /ds ping " + opponent + ".", true);
                 return;
             }
             if (now >= inviteDeadline) {
@@ -278,29 +304,27 @@ public final class DuelCore {
             }
         }
 
-        // Opponent visible in our game = definitely the right match.
-        boolean signalWanted = s.sneakSignal && myPattern != null && state == State.QUEUEING && inServer
-                && now - landedAt >= s.signalStartDelayMs;
-        p.setSignal(signalWanted ? myPattern : null);
+        // handshake move while we're in a game during matchmaking
+        boolean signalWanted = s.sneakSignal && myCode != null && state == State.ACTIVE && spot == Spot.IN_GAME;
+        p.setSignal(signalWanted ? myCode : null);
 
-        if (s.mapCheck && state == State.QUEUEING && inServer && !mapReported && now - landedAt >= s.presenceDelayMs) {
-            String map = p.currentMap();
-            if (map != null && !map.isEmpty()) {
-                mapReported = true;
-                p.log("Map: " + map);
-                if (host) refMap(meKey, attempt, map);
-                else send(Msg.of("map").put("attempt", attempt).put("map", map));
-                if (state == State.IDLE) return;
+        if (state == State.ACTIVE && spot == Spot.IN_GAME) {
+            if (!seenReported && opponentConfirmed()) {
+                reportSeen();
+                if (state != State.ACTIVE) return;
+            }
+            if (s.mapCheck && !mapReported && now - landedAt >= s.presenceDelayMs) {
+                String map = p.currentMap();
+                if (map != null && !map.isEmpty()) {
+                    mapReported = true;
+                    p.log("Map: " + map);
+                    if (host) refMap(meKey, seq, map);
+                    else send(Msg.of("map").put("seq", seq).put("map", map));
+                }
             }
         }
 
-        if (state == State.QUEUEING && inServer && !seenReported && now - landedAt >= s.signalStartDelayMs
-                && opponentConfirmed(now)) {
-            reportSeen();
-            if (state == State.IDLE) return;
-        }
-
-        if (state == State.QUEUEING || state == State.PLAYING) {
+        if (state == State.ACTIVE || state == State.PLAYING) {
             if (now - lastHeard > s.peerTimeoutMs) {
                 endLocal("Lost contact with " + opponent + ". Duel cancelled.", true);
                 return;
@@ -312,25 +336,25 @@ public final class DuelCore {
             if (host) {
                 if (pingsLeft > 0 && now >= nextPingAt) {
                     pingsLeft--;
-                    nextPingAt = now + (pingsLeft > 0 ? 1_000 : 0);
+                    nextPingAt = now + (pingsLeft > 0 ? 1_000 : 10_000);
                     send(Msg.of("ping").put("ts", now));
                 } else if (now >= nextPingAt) {
-                    nextPingAt = now + 10_000; // keep measuring: relay delay changes
+                    nextPingAt = now + 10_000;
                     send(Msg.of("ping").put("ts", now));
                 }
                 if (startPending && now >= startPendingUntil) {
                     startPending = false;
-                    startAttempt(1, 0, "");
+                    startRound();
                 }
-                if (refDeadlineAction != null && now >= refDeadline && state != State.IDLE) {
-                    Runnable r = refDeadlineAction;
-                    refDeadlineAction = null;
-                    r.run();
+                if (nextRoundScheduled && now >= nextRoundAt && state == State.PLAYING) {
+                    nextRoundScheduled = false;
+                    round++;
+                    startRound();
                 }
+                if (state == State.ACTIVE && !startPending) evaluate(now);
             }
         }
 
-        // forget stale invites
         for (Iterator<Map.Entry<String, Long>> it = inviteTimes.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, Long> e = it.next();
             if (now - e.getValue() > s.inviteTimeoutMs) {
@@ -357,11 +381,10 @@ public final class DuelCore {
             case "probe":
                 sendTo(from, Msg.of("probe_ack").put("ts", m.str("ts")));
                 return;
-
             case "probe_ack":
                 if (probeTarget != null && probeTarget.equalsIgnoreCase(from)) {
-                    long rtt = now - m.lng("ts", now);
-                    p.info(from + " is online with DuelSync (round trip " + rtt + "ms). Challenges will reach them.");
+                    p.info(from + " is online with DuelSync (round trip " + (now - m.lng("ts", now))
+                            + "ms). Challenges will reach them.");
                     probeTarget = null;
                 }
                 return;
@@ -378,11 +401,12 @@ public final class DuelCore {
                                 me + " doesn't have the '" + md + "' mode set up in their DuelSync config."));
                         return;
                     }
+                    boolean rp = "1".equals(m.str("repeat"));
                     invites.put(id, from);
                     inviteTimes.put(id, now);
                     inviteModes.put(id, md);
-                    inviteRepeat.put(id, "1".equals(m.str("repeat")));
-                    p.invite(id, from, md, "1".equals(m.str("repeat")));
+                    inviteRepeat.put(id, rp);
+                    p.invite(id, from, md, rp);
                 }
                 sendTo(from, Msg.of("delivered").put("id", id));
                 return;
@@ -400,21 +424,16 @@ public final class DuelCore {
 
             case "accept":
                 if (fromOpponent && state == State.OUTGOING) {
-                    opponent = from; // use their exact capitalisation
-                    state = State.QUEUEING;
-                    lastHeard = now;
-                    nextHeartbeat = now + s.heartbeatMs;
+                    opponent = from;
+                    beginActive(now);
+                    shareCode();
+                    // measure the relay delay first (used to time commands)
                     pingsLeft = 3;
                     nextPingAt = now;
                     rttMs = -1;
-                    round = 1;
-                    roundFirstAttempt = 1;
-                    shareSignal();
-                    // Measure the relay delay first so both /play commands can go out at the same moment.
                     startPending = true;
                     startPendingUntil = now + 1_500;
                 } else if (!fromOpponent) {
-                    // Accepted a challenge we no longer have.
                     sendTo(from, Msg.of("ended").put("id", id).put("reason", "That challenge is no longer valid."));
                 }
                 return;
@@ -445,7 +464,7 @@ public final class DuelCore {
                     if (rtt >= 0 && (rttMs < 0 || rtt < rttMs)) rttMs = rtt;
                     if (startPending) {
                         startPending = false;
-                        startAttempt(1, 0, "");
+                        startRound();
                     }
                 }
                 return;
@@ -453,55 +472,52 @@ public final class DuelCore {
             case "hb":
                 return;
 
-            // ---- host -> player
-            case "queue":
-                if (fromOpponent && !host) {
-                    round = m.integer("round", round);
-                    onQueue(m.integer("attempt", 1), m.integer("max", s.maxAttempts), m.lng("delay", 0), m.str("reason"),
-                            "1".equals(m.str("now")));
-                }
+            case "code":
+                if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
                 return;
-            case "same_server":
-                if (fromOpponent && !host) p.note("Same server (" + m.str("server") + "). Checking the countdown...");
+
+            // ---- host -> player
+            case "go":
+                if (fromOpponent && !host) {
+                    int r = m.integer("round", round);
+                    if (r > round || state == State.PLAYING) newRoundLocal(r);
+                    onGo(m.integer("based", -1), m.str("when"), m.str("then"), m.lng("delay", 0), m.str("reason"));
+                }
                 return;
             case "matched":
                 if (fromOpponent && !host) onMatched(m.str("server"));
                 return;
-
-            // ---- either -> host
-            case "seen":
-                if (fromOpponent && host) refSeen();
+            case "note":
+                if (fromOpponent && !host) p.note(m.str("text"));
                 return;
-            case "leave_now":
-                if (fromOpponent && pendingLeave && m.integer("attempt", -1) == attempt && state == State.QUEUEING) {
-                    leaveNow();
-                }
-                return;
-            case "map":
-                if (fromOpponent && host) refMap(fromKey, m.integer("attempt", -1), m.str("map"));
-                return;
-            case "signal":
-                if (fromOpponent) {
-                    String pat = m.str("pattern");
-                    if (Handshake.isValidCode(pat)) opponentPattern = pat;
-                }
-                return;
-            case "game_over":
-                if (fromOpponent && host) refGameOver();
+            case "hold":
+                if (fromOpponent && !host && m.integer("seq", -1) == seq) holdSeq = seq;
                 return;
 
             // ---- player -> host
+            case "queued":
+                if (fromOpponent && host) refQueued(fromKey, m.integer("seq", -1), false);
+                return;
+            case "standby":
+                if (fromOpponent && host) refQueued(fromKey, m.integer("seq", -1), true);
+                return;
             case "report":
-                if (fromOpponent && host) refReport(fromKey, m.integer("attempt", -1), m.str("server"));
+                if (fromOpponent && host) refReport(fromKey, m.integer("seq", -1), m.str("server"));
                 return;
             case "tick":
                 if (fromOpponent && host) {
-                    long seen = now - (rttMs > 0 ? rttMs / 2 : 0); // remove the relay delay
-                    refTick(fromKey, m.integer("attempt", -1), m.integer("sec", -1), seen);
+                    long seenAt = now - (rttMs > 0 ? rttMs / 2 : 0); // remove the relay delay
+                    refTick(fromKey, m.integer("seq", -1), m.integer("sec", -1), seenAt);
                 }
                 return;
-            case "left":
-                if (fromOpponent && host) refLeft(m.integer("attempt", -1));
+            case "map":
+                if (fromOpponent && host) refMap(fromKey, m.integer("seq", -1), m.str("map"));
+                return;
+            case "seen":
+                if (fromOpponent && host) refSeen(fromKey, m.integer("seq", -1));
+                return;
+            case "game_over":
+                if (fromOpponent && host) refGameOver();
                 return;
 
             default:
@@ -561,20 +577,16 @@ public final class DuelCore {
         inviteTimes.remove(id);
         String md = inviteModes.remove(id);
         Boolean rp = inviteRepeat.remove(id);
-        long now = now();
-        state = State.QUEUEING;
         host = false;
-        mode = md == null ? s.defaultMode : md;
-        repeat = rp != null && rp;
-        round = 1;
         duelId = id;
         opponent = from;
-        attempt = 0;
-        lastHeard = now;
-        nextHeartbeat = now + s.heartbeatMs;
+        mode = md == null ? s.defaultMode : md;
+        repeat = rp != null && rp;
+        beginActive(now());
         send(Msg.of("accept"));
-        shareSignal();
-        p.note("Accepted. Waiting for " + from + "...");
+        shareCode();
+        p.info("Duel with " + from + " (" + mode + (repeat ? ", repeat" : "") + ") accepted! "
+                + "Waiting for the queue to start...");
     }
 
     public void decline(String idOrName) {
@@ -586,7 +598,15 @@ public final class DuelCore {
         p.info("Declined " + from + "'s challenge.");
     }
 
-    /** Check whether another player's mod can be reached. */
+    public void cancel() {
+        if (state == State.IDLE) {
+            p.error("You don't have a duel in progress.");
+            return;
+        }
+        send(Msg.of("cancel"));
+        endLocal(repeat && round > 1 ? "Stopped after " + round + " rounds." : "Duel cancelled.", false);
+    }
+
     public void ping(String target) {
         if (!checkConnected()) return;
         if (!target.matches("[A-Za-z0-9_]{1,16}")) {
@@ -599,32 +619,27 @@ public final class DuelCore {
         p.note("Pinging " + target + "...");
     }
 
-    public void cancel() {
-        if (state == State.IDLE) {
-            p.error("You don't have a duel in progress.");
-            return;
-        }
-        send(Msg.of("cancel"));
-        endLocal(repeat && round > 1 ? "Stopped after " + round + " rounds." : "Duel cancelled.", false);
-    }
-
     public List<String> status() {
         List<String> out = new ArrayList<>();
         out.add("Relay: " + (net.isConnected() ? "connected" : "NOT connected"));
         switch (state) {
             case IDLE: out.add("No duel in progress."); break;
             case OUTGOING: out.add("Waiting for " + opponent + " to accept."); break;
-            case QUEUEING: out.add("Queueing " + mode + " with " + opponent + " (attempt " + attempt + ")"
+            case ACTIVE: out.add("Finding a " + mode + " match with " + opponent + " (" + spotText() + ")"
                     + (host && rttMs >= 0 ? ", relay delay " + rttMs / 2 + "ms" : "") + "."); break;
             case PLAYING: out.add("Playing " + mode + " against " + opponent + " (round " + round + ")."); break;
         }
-        if (repeat && state != State.IDLE) out.add("Repeat is on. /ds cancel to stop.");
+        if (repeat && state != State.IDLE) out.add("Repeat is on. /ds stop to end.");
         if (!invites.isEmpty()) out.add("Invites from: " + String.join(", ", invites.values()));
         return out;
     }
 
-    public boolean isIdle() {
-        return state == State.IDLE;
+    private String spotText() {
+        switch (spot) {
+            case STANDBY: return "waiting";
+            case QUEUED: return "in queue";
+            default: return "in game " + (landedServer == null ? "" : landedServer);
+        }
     }
 
     // =====================================================================================
@@ -635,49 +650,43 @@ public final class DuelCore {
     public void onGameText(String text) {
         if (text == null) return;
         text = text.trim();
+        if (text.isEmpty()) return;
+
+        if (hubPending && s.hubConfirmPattern != null && !isPlayerChat(text) && s.hubConfirmPattern.matcher(text).find()) {
+            hubPending = false;
+            p.runQueueCommand(s.hubCommand); // "Are you sure? Type /hub again"
+            return;
+        }
 
         if (state == State.PLAYING) {
-            if (inServer && s.gameEndPattern != null && !isPlayerChat(text) && s.gameEndPattern.matcher(text).find()) {
-                inServer = false;
-                p.note("Game over." + (repeat ? " Next round in a few seconds... (/ds cancel to stop)" : ""));
+            if (spot == Spot.IN_GAME && s.gameEndPattern != null && !isPlayerChat(text)
+                    && s.gameEndPattern.matcher(text).find()) {
+                spot = Spot.STANDBY;
+                p.note("Game over." + (repeat ? " Next round in a few seconds... (/ds stop to end)" : ""));
                 if (host) refGameOver();
                 else send(Msg.of("game_over"));
             }
             return;
         }
-        if (state != State.QUEUEING) return;
+        if (state != State.ACTIVE) return;
 
-        // Only while dodging a wrong match: the server refused to let us leave that fast.
-        if (awaitingReport && dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
-                && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
-            p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
-            dodging = false;
-            awaitingReport = false;
-            queueAfterRejoin = true;
-            reconnectTries = 0;
-            reconnect = Reconnect.DISCONNECT_NEXT_TICK; // not inside the chat packet handler
+        if (spot == Spot.QUEUED) {
+            // The server refused to let us leave the wrong match that fast.
+            if (dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
+                    && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
+                p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
+                dodging = false;
+                queueAfterRejoin = true;
+                reconnectTries = 0;
+                reconnect = Reconnect.DISCONNECT_NEXT_TICK; // not inside the chat packet handler
+                return;
+            }
+            Matcher m = s.sendingPattern.matcher(text);
+            if (m.find()) landed(m.group(1));
             return;
         }
 
-        if (awaitingReport) {
-            Matcher m = s.sendingPattern.matcher(text);
-            if (m.find()) {
-                String server = m.group(1);
-                awaitingReport = false;
-                inServer = true;
-                landedAt = now();
-                landedServer = server;
-                seenReported = false;
-                mapReported = false;
-                shareSignal(); // again, in case the first one got lost
-                p.log("Landed on " + server + " (attempt " + attempt + ")");
-                if (host) refReport(meKey, attempt, server);
-                else send(Msg.of("report").put("attempt", attempt).put("server", server));
-                return;
-            }
-        }
-
-        if (!inServer) return;
+        if (spot != Spot.IN_GAME) return;
         Matcher m = s.countdownPattern.matcher(text);
         if (!m.find()) return;
         int sec;
@@ -692,30 +701,24 @@ public final class DuelCore {
 
         if (sec != lastTickSent) {
             lastTickSent = sec;
-            if (host) refTick(meKey, attempt, sec, now);
-            else send(Msg.of("tick").put("attempt", attempt).put("sec", sec));
-            if (state != State.QUEUEING) return; // that tick confirmed the match
+            if (host) refTick(meKey, seq, sec, now);
+            else send(Msg.of("tick").put("seq", seq).put("sec", sec));
+            if (state != State.ACTIVE || spot != Spot.IN_GAME) return; // decided by that tick
         }
 
         int leaveAt = s.leaveAtSeconds;
         if (leaveAt >= 0 && sec <= leaveAt) {
-            if (opponentConfirmed(now)) {
-                // They're in this game with us: never dodge.
-                pendingLeave = false;
+            if (opponentConfirmed()) {
+                pendingLeave = false; // they're in this game with us: never dodge
                 if (!seenReported) reportSeen();
                 return;
             }
-            if (pendingLeave) {
-                leaveNow();
-            } else {
+            if (!pendingLeave) {
                 // Not confirmed by the 2s mark: assume it's the wrong match.
-                int old = attempt;
-                attempt++;
-                p.note("Couldn't confirm " + opponent + " by the " + leaveAt + "s mark. Leaving and requeueing...");
-                leaveNow();
-                if (host) refLeft(old);
-                else send(Msg.of("left").put("attempt", old));
+                p.note("Couldn't confirm " + opponent + " by the " + leaveAt + "s mark. Dodging...");
+                pendingToLobby = followerWaits() && !host;
             }
+            doLeave();
         }
     }
 
@@ -723,113 +726,161 @@ public final class DuelCore {
     // player side
     // =====================================================================================
 
-    private void onQueue(int n, int max, long delay, String reason) {
-        onQueue(n, max, delay, reason, false);
+    private void landed(String server) {
+        spot = Spot.IN_GAME;
+        landedAt = now();
+        landedServer = server;
+        seenReported = false;
+        mapReported = false;
+        lastTickSent = -1;
+        lastCountdownSec = -1;
+        pendingLeave = false;
+        p.log("Landed on " + server + " (#" + seq + ")");
+        if (host) refReport(meKey, seq, server);
+        else send(Msg.of("report").put("seq", seq).put("server", server));
+        shareCode(); // again, in case it got lost
     }
 
-    private void onQueue(int n, int max, long delay, String reason, boolean leaveImmediately) {
-        if (n <= attempt) return; // we already left on our own and moved to this attempt
-        boolean newRound = state == State.PLAYING;
-        if (newRound) {
-            state = State.QUEUEING;
-            inServer = false; // the game is over; just queue
-            p.info("Round " + round + " vs " + opponent + ": queueing together...");
-        }
-        attempt = n;
-        awaitingReport = false;
-        lastTickSent = -1;
-        clearTasks();
-
-        final int att = n;
-        if (inServer && s.leaveAtSeconds >= 0) {
-            pendingLeave = true;
-            p.note(reason + " Leaving at the " + s.leaveAtSeconds + "s mark (attempt " + n + "/" + max + ")...");
-            if (leaveImmediately
-                    || (lastCountdownSec >= 0 && now() - lastCountdownAt < 1_500 && lastCountdownSec <= s.leaveAtSeconds)) {
-                leaveNow();
+    /** A command from the host: leave/queue now or at the 2s mark. */
+    private void onGo(int based, String when, String then, long delay, String reason) {
+        if (based != seq || state != State.ACTIVE) return; // we already moved on
+        boolean toLobby = "lobby".equals(then);
+        if (reason != null && !reason.isEmpty()) p.note(reason);
+        if (spot == Spot.IN_GAME) {
+            pendingToLobby = toLobby;
+            if ("at2".equals(when) && s.leaveAtSeconds >= 0) {
+                pendingLeave = true;
+                if (lastCountdownSec >= 0 && now() - lastCountdownAt < 1_500 && lastCountdownSec <= s.leaveAtSeconds) {
+                    doLeave();
+                } else {
+                    final int at = seq;
+                    schedule(s.leaveFallbackMs, () -> {
+                        if (pendingLeave && seq == at && state == State.ACTIVE) doLeave();
+                    });
+                }
             } else {
-                schedule(s.leaveFallbackMs, () -> {
-                    if (pendingLeave && att == attempt && state == State.QUEUEING) leaveNow();
-                });
+                doLeave();
             }
-        } else {
-            if (n == 1) p.info("Duel with " + opponent + " (" + mode + (repeat ? ", repeat" : "") + ") started! Queueing together...");
-            else if (!newRound) p.note(reason + " Requeueing...");
+        } else if (!toLobby) {
+            final int at = seq;
             schedule(delay, () -> {
-                if (att == attempt && state == State.QUEUEING) queueNow();
+                if (seq == at && state == State.ACTIVE && spot != Spot.IN_GAME) queueNow(false);
             });
         }
     }
 
-    private void leaveNow() {
+    private void doLeave() {
         pendingLeave = false;
-        if (inServer && opponentConfirmed(now())) {
-            // Turns out they ARE in this game with us: stay.
-            if (!seenReported) reportSeen();
+        if (spot == Spot.IN_GAME && opponentConfirmed()) {
+            if (!seenReported) reportSeen(); // turns out they ARE here: stay
             return;
         }
-        queueNow(true);
-        send(Msg.of("leave_now").put("attempt", attempt)); // so we both get back in the queue together
-    }
-
-    /** Is the opponent in our game? Their name is here, or someone here did their secret sneak pattern. */
-    private boolean opponentConfirmed(long now) {
-        if (p.opponentPresent(opponent)) return true;
-        return s.sneakSignal && opponentPattern != null && p.sawSignal(opponentPattern);
-    }
-
-    private void shareSignal() {
-        if (!s.sneakSignal) return;
-        if (myPattern == null) {
-            myPattern = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2)); // 2-3 shift taps, 1-2 swings
-        }
-        send(Msg.of("signal").put("pattern", myPattern));
-    }
-
-    /** We can see the opponent in our game. */
-    private void reportSeen() {
-        seenReported = true;
-        p.log("Opponent " + opponent + " found in our game");
-        if (host) refSeen();
-        else send(Msg.of("seen").put("attempt", attempt).put("server", landedServer == null ? "" : landedServer));
-    }
-
-    private void queueNow() {
-        queueNow(false);
+        if (pendingToLobby) goStandby();
+        else queueNow(true);
     }
 
     private void queueNow(boolean dodge) {
-        inServer = false;
+        seq++;
+        spot = Spot.QUEUED;
+        landedServer = null;
         lastTickSent = -1;
         lastCountdownSec = -1;
+        pendingLeave = false;
+        pendingToLobby = false;
+        dodging = dodge;
+        clearTasks();
+        if (host) refQueued(meKey, seq, false);
+        else send(Msg.of("queued").put("seq", seq));
         if (reconnect != Reconnect.NONE) {
             queueAfterRejoin = true; // queue once we're back on the server
             return;
         }
-        awaitingReport = true;
-        dodging = dodge;
         if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
             p.error("You need to be on the server to queue.");
             cancel();
         }
     }
 
+    /** Leave the game without queueing, and wait for an open game to join. */
+    private void goStandby() {
+        seq++;
+        spot = Spot.STANDBY;
+        landedServer = null;
+        lastTickSent = -1;
+        lastCountdownSec = -1;
+        pendingLeave = false;
+        pendingToLobby = false;
+        dodging = false;
+        clearTasks();
+        if (host) refQueued(meKey, seq, true);
+        else send(Msg.of("standby").put("seq", seq));
+        if ("reconnect".equals(s.followerWait)) {
+            p.note("Leaving by reconnecting; waiting for " + opponent + " to open a game...");
+            queueAfterRejoin = false;
+            reconnectTries = 0;
+            reconnect = Reconnect.DISCONNECT_NEXT_TICK;
+        } else {
+            p.note("Going to the hub; waiting for " + opponent + " to open a game...");
+            hubPending = true;
+            p.runQueueCommand(s.hubCommand);
+        }
+    }
+
     private void onMatched(String server) {
-        if (state != State.QUEUEING) return;
+        if (state != State.ACTIVE) return;
         String opp = opponent;
         if (repeat) {
             state = State.PLAYING;
             pendingLeave = false;
-            awaitingReport = false;
             clearTasks();
-            refDeadlineAction = null;
-            nextRoundScheduled = false;
-            inServer = true;
             p.matched(opp, server + " (round " + round + ")");
         } else {
             resetDuel();
             p.matched(opp, server);
         }
+    }
+
+    /** Guest: the host started a new round. */
+    private void newRoundLocal(int r) {
+        round = r;
+        if (state == State.PLAYING) {
+            state = State.ACTIVE;
+            if (spot == Spot.IN_GAME) spot = Spot.STANDBY;
+            p.info("Round " + round + " vs " + opponent + ": finding a match...");
+        }
+    }
+
+    private void beginActive(long now) {
+        state = State.ACTIVE;
+        lastHeard = now;
+        nextHeartbeat = now + s.heartbeatMs;
+        round = 1;
+        seq = 0;
+        spot = Spot.STANDBY;
+    }
+
+    private boolean opponentConfirmed() {
+        if (seenReported) return true; // once we've seen them in this game, we never dodge it
+        if (holdSeq == seq && spot == Spot.IN_GAME) return true; // host: almost certainly them, wait for the move
+        if (p.opponentPresent(opponent)) return true;
+        return s.sneakSignal && opponentCode != null && p.sawSignal(opponentCode);
+    }
+
+    private void reportSeen() {
+        seenReported = true;
+        p.log("Opponent " + opponent + " found in our game");
+        if (host) refSeen(meKey, seq);
+        else send(Msg.of("seen").put("seq", seq));
+    }
+
+    private void shareCode() {
+        if (!s.sneakSignal) return;
+        if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
+        send(Msg.of("code").put("code", myCode));
+    }
+
+    private boolean followerWaits() {
+        return "hub".equals(s.followerWait) || "reconnect".equals(s.followerWait);
     }
 
     private void schedule(long delayMs, Runnable r) {
@@ -842,151 +893,267 @@ public final class DuelCore {
         tasks.clear();
     }
 
+    private void runDueTasks(long now) {
+        if (tasks.isEmpty()) return;
+        List<Runnable> due = new ArrayList<>();
+        Iterator<long[]> ti = taskTimes.iterator();
+        Iterator<Runnable> ri = tasks.iterator();
+        while (ti.hasNext()) {
+            long[] t = ti.next();
+            Runnable r = ri.next();
+            if (t[0] <= now) {
+                due.add(r);
+                ti.remove();
+                ri.remove();
+            }
+        }
+        for (Runnable r : due) r.run();
+    }
+
     // =====================================================================================
     // referee (host only)
     // =====================================================================================
 
-    private void startAttempt(int n, long delay, String reason) {
+    private Rec rec(String key) {
+        return key.equals(meKey) ? mine : theirs;
+    }
+
+    private void startRound() {
         if (state == State.IDLE) return;
-        refAttempt = n;
-        phase = Phase.QUEUE;
-        refServer = null;
-        reports.clear();
-        ticks.clear();
-        maps.clear();
-        startPending = false;
-        setDeadline(s.attemptTimeoutMs + delay, () -> nextAttempt("Nobody got into a match."));
-        // Fire both /play commands at the same moment: we wait a bit longer, by the relay delay.
-        long oneWay = rttMs > 0 ? rttMs / 2 : 150;
-        long hostDelay = delay + oneWay + s.syncLeadMs;
-        long guestDelay = Math.max(0, hostDelay - oneWay);
-        send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", guestDelay).put("reason", reason)
-                .put("round", round).put("now", leaveNowFlag ? "1" : "0"));
-        onQueue(n, s.maxAttempts, hostDelay, reason, leaveNowFlag);
-        leaveNowFlag = false;
-    }
-
-    private void nextAttempt(String reason) {
-        if (state != State.QUEUEING || !host) return;
-        p.log("Attempt " + refAttempt + " failed: " + reason);
-        if (refAttempt - roundFirstAttempt + 1 >= s.maxAttempts) {
-            endLocal("Couldn't get into the same match after " + s.maxAttempts + " tries.", true);
-            return;
+        state = State.ACTIVE;
+        attempts = 0;
+        matchedThisRound = false;
+        if (round > 1) {
+            if (spot == Spot.IN_GAME) spot = Spot.STANDBY;
+            p.info("Round " + round + " vs " + opponent + ": finding a match...");
         }
-        startAttempt(refAttempt + 1, s.requeueDelayMs, reason);
-    }
-
-    private void refReport(String key, int att, String server) {
-        if (att != refAttempt || phase != Phase.QUEUE) return;
-        reports.put(key, server);
-        String a = reports.get(meKey);
-        String b = reports.get(opponent.toLowerCase());
-        if (a != null && b != null) {
-            if (a.equals(b)) startVerify(a);
-            else nextAttempt("Different servers.");
+        mine.reset(seq, true);
+        theirs.reset(theirs.seq, true);
+        if (!"opener".equals(s.strategy)) {
+            // Fire both /play commands at the same moment.
+            long oneWay = rttMs > 0 ? rttMs / 2 : 150;
+            long hostDelay = oneWay + s.syncLeadMs;
+            String why = round == 1 ? "Duel started! Queueing together..." : "";
+            command(theirs, opponent.toLowerCase(), "now", "queue", Math.max(0, hostDelay - oneWay), why);
+            command(mine, meKey, "now", "queue", hostDelay, why);
         } else {
-            setDeadline(s.reportWindowMs, () -> nextAttempt("Not on the same server."));
+            // The host opens a game first; the other player joins once it's open.
+            command(mine, meKey, "now", "queue", 0, round == 1 ? "Duel started! Opening a game for " + opponent + "..." : "");
+            tellGuest(me + " is opening a game. You'll queue as soon as it's open...");
         }
     }
 
-    private void startVerify(String server) {
-        phase = Phase.VERIFY;
-        refServer = server;
-        send(Msg.of("same_server").put("server", server));
-        p.note("Same server (" + server + "). Checking the countdown...");
-        setDeadline(s.verifyTimeoutMs, () -> {
-            boolean anyTicks = !ticks.isEmpty();
-            if (!anyTicks) {
-                p.log("No countdown seen by either player; accepting on server name only");
-                refMatched();
-            } else {
-                nextAttempt("Only one player saw a countdown.");
-            }
-        });
+    /** Tell a player (us or them) to leave / queue. */
+    private void command(Rec r, String key, String when, String then, long delay, String reason) {
+        r.commandedSeq = r.seq;
+        r.commandedAt = now();
+        if (key.equals(meKey)) {
+            onGo(r.seq, when, then, delay, reason);
+        } else {
+            send(Msg.of("go").put("based", r.seq).put("when", when).put("then", then).put("delay", delay)
+                    .put("reason", reason).put("round", round));
+        }
     }
 
-    private void refTick(String key, int att, int sec, long seenAt) {
-        if (att != refAttempt || sec < 0) return;
-        Map<Integer, Long> mine = ticks.computeIfAbsent(key, k -> new HashMap<>());
-        if (mine.containsKey(sec)) return;
-        mine.put(sec, seenAt);
+    private boolean countAttempt() {
+        attempts++;
+        if (attempts > s.maxAttempts) {
+            endLocal("Couldn't get into the same match after " + s.maxAttempts + " tries.", true);
+            return false;
+        }
+        return true;
+    }
 
-        if (phase == Phase.QUEUE) {
-            // The countdown only starts once both players of a match are in. If the opponent hasn't
-            // even landed anywhere by now (plus a little relay delay), they're not in this game.
-            String otherKey = key.equals(meKey) ? opponent.toLowerCase() : meKey;
-            if (!reports.containsKey(otherKey) && mine.size() == 1) {
-                setDeadline(s.landGraceMs, () -> nextAttempt("The countdown started without " +
-                        (otherKey.equals(meKey) ? me : opponent) + ": wrong match."));
+    /** Re-check the situation and give out commands. Runs every tick on the host. */
+    private void evaluate(long now) {
+        if (matchedThisRound || state != State.ACTIVE) return;
+        String oKey = opponent.toLowerCase();
+
+        // --- match?
+        if (mine.seen || theirs.seen) {
+            refMatched(mine.server != null ? mine.server : theirs.server);
+            return;
+        }
+        // Countdown timing can only CONFIRM a match when the handshake move is off: two different games
+        // on the same mini server can start their countdowns at almost the same moment.
+        if (!s.sneakSignal && mine.landed && theirs.landed && mine.server.equals(theirs.server)
+                && (mine.map == null || theirs.map == null || mine.map.equalsIgnoreCase(theirs.map))) {
+            Long gap = commonTickGap(mine, theirs);
+            if (gap != null && gap <= s.syncToleranceMs) {
+                p.log("Countdowns in sync (" + gap + "ms) -> matched");
+                refMatched(mine.server);
+                return;
+            }
+        }
+
+        // --- probably the same game (same server + map, countdowns started together): hold, don't dodge
+        if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mine.map != null
+                && mine.map.equalsIgnoreCase(theirs.map) && !mine.held) {
+            Long gap = commonTickGap(mine, theirs);
+            if (gap != null && gap <= 200) {
+                mine.held = true;
+                holdSeq = seq;
+                send(Msg.of("hold").put("seq", theirs.seq));
+            }
+        }
+
+        // --- anyone in a game with a countdown but without their partner -> wrong game, dodge
+        if (checkWrongGame(mine, meKey, theirs, opponent, now)) return;
+        if (checkWrongGame(theirs, oKey, mine, me, now)) return;
+
+        // --- empty games
+        boolean aloneMine = isAlone(mine, now);
+        boolean aloneTheirs = isAlone(theirs, now);
+        if (aloneMine && aloneTheirs) {
+            // two different empty games: the one who landed later goes to find the other
+            boolean theyLeave = theirs.landedAt >= mine.landedAt;
+            Rec seeker = theyLeave ? theirs : mine;
+            String seekerKey = theyLeave ? oKey : meKey;
+            String anchor = theyLeave ? me : opponent;
+            if (notCommanded(seeker, now)) {
+                if (!countAttempt()) return;
+                command(seeker, seekerKey, "now", "queue", 0,
+                        "You're both in different empty games. Leaving to join " + anchor + "'s...");
             }
             return;
         }
-        if (phase != Phase.VERIFY) return;
-
-        String otherKey = key.equals(meKey) ? opponent.toLowerCase() : meKey;
-        Map<Integer, Long> other = ticks.get(otherKey);
-        if (other != null && other.containsKey(sec)) {
-            long gap = Math.abs(seenAt - other.get(sec));
-            p.log("Countdown " + sec + ": gap " + gap + "ms (relay delay est. " + (rttMs >= 0 ? rttMs / 2 : -1) + "ms)");
-            if (gap <= s.syncToleranceMs) refMatched();
-            else nextAttempt("Same server but a different match (countdowns out of sync).");
+        if (aloneMine && theirs.standby && notCommanded(theirs, now)) {
+            command(theirs, oKey, "now", "queue", 0, me + " is holding an open game. Queueing to join it...");
+            return;
+        }
+        if (aloneTheirs && mine.standby && notCommanded(mine, now)) {
+            command(mine, meKey, "now", "queue", 0, opponent + " is holding an open game. Queueing to join it...");
+            return;
+        }
+        // nobody is searching (both waiting): the host opens a game
+        if (mine.standby && theirs.standby && notCommanded(mine, now)) {
+            command(mine, meKey, "now", "queue", 0, "");
         }
     }
 
-    /** Different map names can't be the same match. */
-    private void refMap(String key, int att, String map) {
-        if (att != refAttempt || state != State.QUEUEING) return;
-        maps.put(key, map);
-        String a = maps.get(meKey), b = maps.get(opponent.toLowerCase());
-        if (a != null && b != null && !a.equalsIgnoreCase(b)) {
-            nextAttempt("Different maps (" + a + " / " + b + ").");
+    private boolean notCommanded(Rec r, long now) {
+        // re-send after a while in case the message got lost
+        return r.commandedSeq != r.seq || now - r.commandedAt > 8_000;
+    }
+
+    private boolean isAlone(Rec r, long now) {
+        return r.landed && r.countdownAt < 0 && now - r.landedAt >= s.openCheckMs;
+    }
+
+    /** X has a countdown going (someone joined X's game). If it's clearly not the partner, X dodges. */
+    private boolean checkWrongGame(Rec x, String xKey, Rec y, String yName, long now) {
+        if (!x.landed || x.countdownAt < 0 || x.commandedSeq == x.seq) return false;
+        String why = null;
+        if (y.landed && !y.server.equals(x.server)) {
+            why = "Different servers (" + x.server + " / " + y.server + ").";
+        } else if (y.landed && x.map != null && y.map != null && !x.map.equalsIgnoreCase(y.map)) {
+            why = "Different maps (" + x.map + " / " + y.map + ").";
+        } else if (!y.landed && now - x.countdownAt > s.landGraceMs) {
+            why = "The countdown started without " + yName + ": wrong match.";
+        } else if (y.landed && y.countdownAt < 0 && now - x.countdownAt > s.landGraceMs) {
+            why = yName + " is in a different game on the same server: wrong match.";
+        } else if (y.landed && y.countdownAt >= 0) {
+            Long gap = commonTickGap(x, y);
+            if (gap != null && gap > s.syncToleranceMs) why = "Same server but a different match (countdowns out of sync).";
         }
-    }
-
-    /** Either player saw the other in their game: that's the match. Any attempt counts. */
-    private void refSeen() {
-        if (state != State.QUEUEING) return;
-        if (refServer == null) {
-            String r = reports.get(meKey);
-            if (r == null) r = reports.get(opponent.toLowerCase());
-            refServer = r != null ? r : (landedServer != null ? landedServer : "?");
+        if (why == null) return false;
+        if (!countAttempt()) return true;
+        // In a random player's game: dodge at the 2s mark. With followerWait, the follower waits outside the queue.
+        boolean toLobby = followerWaits() && x == theirs;
+        String who = x == mine ? me : opponent;
+        command(x, xKey, "at2", toLobby ? "lobby" : "queue", 0, why + " Dodging at the " + s.leaveAtSeconds + "s mark...");
+        if (x == mine) tellGuest(why + " " + who + " is dodging.");
+        else p.note(why + " " + who + " is dodging.");
+        // Nobody is holding an open game, so a waiting partner queues too, timed to arrive in the queue
+        // right when X leaves (X's 2s mark), so the two of them are next to each other in the queue.
+        if (!toLobby && y.standby && notCommanded(y, now)) {
+            long xLeavesAt = x.countdownAt + Math.max(0, 5 - s.leaveAtSeconds) * 1000L;
+            long oneWay = rttMs > 0 ? rttMs / 2 : 150;
+            long delay = Math.max(0, xLeavesAt - now - (y == theirs ? oneWay : 0));
+            command(y, y == mine ? meKey : opponent.toLowerCase(), "now", "queue", delay, "");
         }
-        p.log("Opponent seen in game -> matched");
-        refMatched();
+        return true;
     }
 
-    /** The game ended (either player noticed). In repeat mode, start the next round. */
-    private void refGameOver() {
-        if (state != State.PLAYING || !repeat || nextRoundScheduled) return;
-        nextRoundScheduled = true;
-        inServer = false;
-        setDeadline(s.repeatDelayMs, () -> {
-            if (state != State.PLAYING) return;
-            round++;
-            roundFirstAttempt = refAttempt + 1;
-            startAttempt(refAttempt + 1, 0, "");
-        });
+    private Long commonTickGap(Rec a, Rec b) {
+        Long best = null;
+        for (Map.Entry<Integer, Long> e : a.ticks.entrySet()) {
+            Long other = b.ticks.get(e.getKey());
+            if (other == null) continue;
+            long gap = Math.abs(e.getValue() - other);
+            if (best == null || gap < best) best = gap;
+        }
+        return best;
     }
 
-    private void refLeft(int att) {
-        if (att != refAttempt) return;
-        leaveNowFlag = true; // they already left: the other player should leave right away too
-        nextAttempt(opponent + " couldn't confirm the match in time.");
+    /*
+     * Messages can arrive out of order (two relays), so every update accepts the newest #seq it
+     * hears about, and nothing about the current #seq gets thrown away just because it came early.
+     */
+    private Rec recFor(String key, int seqNo) {
+        Rec r = rec(key);
+        if (seqNo > r.seq) r.reset(seqNo, false); // a newer try we hadn't heard about yet
+        return seqNo == r.seq ? r : null;
     }
 
-    private void refMatched() {
-        String server = refServer;
+    private void refQueued(String key, int seqNo, boolean standby) {
+        Rec r = rec(key);
+        if (seqNo > r.seq) r.reset(seqNo, standby);
+        else if (seqNo == r.seq && !r.landed && r.ticks.isEmpty()) r.standby = standby;
+    }
+
+    private void refReport(String key, int seqNo, String server) {
+        Rec r = recFor(key, seqNo);
+        if (r == null) return;
+        r.standby = false;
+        r.landed = true;
+        r.server = server;
+        r.landedAt = now();
+        if (r.countdownAt >= 0 && r.countdownAt < r.landedAt) r.landedAt = r.countdownAt;
+    }
+
+    private void refTick(String key, int seqNo, int sec, long seenAt) {
+        Rec r = recFor(key, seqNo);
+        if (r == null || sec < 0) return;
+        r.standby = false;
+        r.ticks.putIfAbsent(sec, seenAt);
+        if (r.countdownAt < 0) r.countdownAt = seenAt;
+        evaluate(now());
+    }
+
+    private void refMap(String key, int seqNo, String map) {
+        Rec r = recFor(key, seqNo);
+        if (r == null) return;
+        r.map = map;
+    }
+
+    private void refSeen(String key, int seqNo) {
+        Rec r = recFor(key, seqNo);
+        if (r == null) return;
+        r.seen = true;
+        evaluate(now());
+    }
+
+    private void refMatched(String server) {
+        if (matchedThisRound) return;
+        matchedThisRound = true;
+        if (server == null) server = landedServer != null ? landedServer : "?";
         send(Msg.of("matched").put("server", server));
         onMatched(server);
     }
 
-    private void setDeadline(long inMs, Runnable action) {
-        refDeadline = now() + inMs;
-        refDeadlineAction = action;
+    private void refGameOver() {
+        if (state != State.PLAYING || !repeat || nextRoundScheduled) return;
+        nextRoundScheduled = true;
+        nextRoundAt = now() + s.repeatDelayMs;
+    }
+
+    private void tellGuest(String text) {
+        send(Msg.of("note").put("text", text));
     }
 
     // =====================================================================================
-    // reconnect after "slow down"
+    // reconnect after "slow down" (or to wait outside the queue)
     // =====================================================================================
 
     private void tickReconnect(long now) {
@@ -996,8 +1163,8 @@ public final class DuelCore {
                     reconnect = Reconnect.WAITING;
                     reconnectAt = now + s.reconnectDelayMs;
                 } else {
-                    reconnect = Reconnect.NONE; // wasn't on a server; nothing to do
-                    if (queueAfterRejoin && state == State.QUEUEING) {
+                    reconnect = Reconnect.NONE;
+                    if (queueAfterRejoin && state == State.ACTIVE) {
                         queueAfterRejoin = false;
                         schedule(s.rejoinQueueDelayMs, this::queueIfActive);
                     }
@@ -1032,7 +1199,7 @@ public final class DuelCore {
         if (reconnect != Reconnect.CONNECTING) return;
         reconnect = Reconnect.NONE;
         reconnectTries = 0;
-        if (queueAfterRejoin && state == State.QUEUEING) {
+        if (queueAfterRejoin && state == State.ACTIVE) {
             queueAfterRejoin = false;
             p.note("Back on the server. Queueing again...");
             schedule(s.rejoinQueueDelayMs, this::queueIfActive);
@@ -1040,12 +1207,13 @@ public final class DuelCore {
         queueAfterRejoin = false;
     }
 
+    /** Run the queue command for the current #seq (already announced to the host). */
     private void queueIfActive() {
-        if (state == State.QUEUEING) queueNow();
-    }
-
-    public boolean isReconnecting() {
-        return reconnect != Reconnect.NONE;
+        if (state != State.ACTIVE || spot != Spot.QUEUED) return;
+        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
+            p.error("You need to be on the server to queue.");
+            cancel();
+        }
     }
 
     // =====================================================================================
@@ -1064,34 +1232,31 @@ public final class DuelCore {
         host = false;
         duelId = null;
         opponent = null;
-        attempt = 0;
-        awaitingReport = false;
-        inServer = false;
-        pendingLeave = false;
-        lastTickSent = -1;
-        lastCountdownSec = -1;
-        refAttempt = 0;
-        phase = null;
-        refServer = null;
-        reports.clear();
-        ticks.clear();
-        refDeadlineAction = null;
-        pingsLeft = 0;
-        queueAfterRejoin = false;
-        dodging = false;
         mode = null;
         repeat = false;
         round = 0;
+        spot = Spot.STANDBY;
+        seq = 0;
+        pendingLeave = false;
+        pendingToLobby = false;
+        lastTickSent = -1;
+        lastCountdownSec = -1;
         seenReported = false;
-        landedServer = null;
-        nextRoundScheduled = false;
-        myPattern = null;
-        opponentPattern = null;
-        startPending = false;
-        leaveNowFlag = false;
         mapReported = false;
-        maps.clear();
-        roundFirstAttempt = 1;
+        dodging = false;
+        hubPending = false;
+        queueAfterRejoin = false;
+        myCode = null;
+        opponentCode = null;
+        holdSeq = -1;
+        mine.reset(0, true);
+        theirs.reset(0, true);
+        attempts = 0;
+        matchedThisRound = false;
+        nextRoundScheduled = false;
+        startPending = false;
+        pingsLeft = 0;
+        landedServer = null;
         clearTasks();
     }
 
@@ -1146,7 +1311,10 @@ public final class DuelCore {
         return PLAYER_CHAT.matcher(text).find();
     }
 
+    /** Time source (tests replace it to run in fast-forward). */
+    public static java.util.function.LongSupplier clock = System::currentTimeMillis;
+
     private static long now() {
-        return System.currentTimeMillis();
+        return clock.getAsLong();
     }
 }
