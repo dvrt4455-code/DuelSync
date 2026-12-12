@@ -38,6 +38,7 @@ public final class HandshakeMove {
     /** Start (or keep) doing the move with this code; null stops and gives the keys back. */
     public static void set(String newCode) {
         if (newCode == null ? code == null : newCode.equals(code)) return;
+        DebugLog.write(newCode == null ? "Handshake move stopped" : "Handshake move started (code " + newCode + ")");
         code = newCode;
         startedAt = System.currentTimeMillis();
         lastElapsed = -1;
@@ -89,7 +90,12 @@ public final class HandshakeMove {
                     && (!w.swinging || player.swingProgressInt < w.swingProgress);
             w.swinging = player.isSwingInProgress;
             w.swingProgress = player.swingProgressInt;
+            int before = w.reader.bursts;
             w.reader.update(player.isSneaking(), swungNow, now);
+            if (w.reader.bursts != before) {
+                DebugLog.write("Burst seen from " + player.getName() + " (id " + player.getEntityId() + ", "
+                        + String.format("%.0f", player.getDistanceToEntity(mc.thePlayer)) + " blocks): " + w.reader.lastBurst);
+            }
         }
     }
 

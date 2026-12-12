@@ -82,6 +82,7 @@ public class ClientEvents {
             if (pipeline.get("decoder") != null) pipeline.addAfter("decoder", TitleListener.NAME, new TitleListener());
             else if (pipeline.get("packet_handler") != null) pipeline.addBefore("packet_handler", TitleListener.NAME, new TitleListener());
             DuelSync.LOG.info("Installed packet reader");
+            DebugLog.write("Installed packet reader");
         } catch (Exception e) {
             DuelSync.LOG.warn("Couldn't install packet reader: {}", e.toString());
         }

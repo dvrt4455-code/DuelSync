@@ -28,6 +28,7 @@ public class McPlatform implements DuelCore.Platform {
 
     @Override
     public boolean runQueueCommand(String command) {
+        DebugLog.write("Command: " + command + (mc.thePlayer == null ? " (not on a server!)" : ""));
         if (mc.thePlayer == null || command == null) return false;
         mc.thePlayer.sendChatMessage(command);
         return true;
@@ -131,10 +132,22 @@ public class McPlatform implements DuelCore.Platform {
     @Override
     public void log(String text) {
         DuelSync.LOG.info(text);
+        DebugLog.write(text);
+    }
+
+    @Override
+    public void armLeave(int seq, long atMillis, String command, boolean toLobby) {
+        LeaveTimer.arm(seq, atMillis, command, toLobby);
+    }
+
+    @Override
+    public void disarmLeave() {
+        LeaveTimer.disarm();
     }
 
     @Override
     public boolean disconnect() {
+        DebugLog.write("Disconnecting (to reconnect)");
         ServerData server = mc.getCurrentServerData();
         if (server == null || mc.theWorld == null) return false;
         lastServer = server;
@@ -156,6 +169,7 @@ public class McPlatform implements DuelCore.Platform {
     // ------------------------------------------------------------------
 
     private void chat(IChatComponent c) {
+        DebugLog.write("chat: " + c.getUnformattedText());
         if (mc.thePlayer != null) mc.thePlayer.addChatMessage(c);
         else DuelSync.LOG.info(c.getUnformattedText());
     }

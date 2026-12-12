@@ -81,6 +81,9 @@ public final class Handshake {
         private long sneakSince, lastActivity, burstStart, burstLast;
         private int taps, swings;
         private final Deque<long[]> recent = new ArrayDeque<>(); // {taps, swings, span}
+        /** For the debug log. */
+        public int bursts;
+        public String lastBurst = "";
 
         /**
          * @param sneak    is the player sneaking now
@@ -123,6 +126,9 @@ public final class Handshake {
                     recent.addLast(new long[]{taps, swings, burstLast - burstStart});
                     while (recent.size() > 4) recent.removeFirst();
                 }
+                bursts++;
+                lastBurst = taps + " taps, " + swings + " swings, " + (burstLast - burstStart) + "ms"
+                        + (cleanStart ? "" : " (joined mid-burst)") + (ruined ? " (held shift)" : "");
                 inBurst = false;
             }
             if (sneaking) lastActivity = now; // holding shift isn't quiet

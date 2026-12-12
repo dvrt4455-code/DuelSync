@@ -56,6 +56,13 @@ public final class DuelCore {
         boolean sawSignal(String code);
         /** The map name shown in our game (scoreboard sidebar), or null if not known. */
         String currentMap();
+        /**
+         * Send this command at exactly this time (wall clock ms), from a timer that doesn't wait for the
+         * game's main thread, then call {@link DuelCore#onLeaveFired}. Re-arming replaces the old timer.
+         */
+        void armLeave(int seq, long atMillis, String command, boolean toLobby);
+        /** Cancel the leave timer (we're staying). */
+        void disarmLeave();
     }
 
     /** How messages reach other players. */
@@ -91,7 +98,10 @@ public final class DuelCore {
         public boolean mapCheck = true;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
-        public int leaveAtSeconds = 2;
+        /** Dodge this many seconds before the game starts (precise timer). */
+        public int leaveAtSeconds = 1;
+        /** Send the leave a little earlier than that, for the trip to the server. */
+        public long leaveSafetyMs = 250;
         public long leaveFallbackMs = 10_000;
         /** Give up after this many dodges in one round (0 = never give up). */
         public int maxAttempts = 0;
@@ -148,6 +158,8 @@ public final class DuelCore {
     private long landedAt;
     private String landedServer;
     private boolean worldReady;
+    /** When the game will start (wall clock), from the countdown; -1 = unknown. */
+    private long countdownZeroAt = -1;
     private boolean pendingLeave;
     private boolean pendingToLobby;
     private int lastTickSent = -1;
@@ -329,6 +341,8 @@ public final class DuelCore {
             }
         }
 
+        updateLeaveTimer(now);
+
         // handshake move while we're in a game during matchmaking
         boolean signalWanted = s.sneakSignal && myCode != null && state == State.ACTIVE && spot == Spot.IN_GAME;
         if (signalWanted) p.setSignal(myCode);
@@ -396,6 +410,8 @@ public final class DuelCore {
     // =====================================================================================
 
     private void handle(Msg m, long now) {
+        String t0 = m.type();
+        if (!t0.equals("hb") && !t0.equals("ping") && !t0.equals("pong")) dbg("<- " + m.str("from") + " " + summary(m));
         String from = m.str("from");
         String fromKey = from.toLowerCase();
         String id = m.str("id");
@@ -701,7 +717,10 @@ public final class DuelCore {
 
         if (hubPending && s.hubConfirmPattern != null && !isPlayerChat(text) && s.hubConfirmPattern.matcher(text).find()) {
             hubPending = false;
-            p.runQueueCommand(s.hubCommand); // "Are you sure? Type /hub again"
+            if (state == State.ACTIVE) {
+                dbg("Hub confirm asked; sending " + s.hubCommand + " again");
+                p.runQueueCommand(s.hubCommand); // "Are you sure? Type /hub again"
+            }
             return;
         }
 
@@ -746,6 +765,8 @@ public final class DuelCore {
         long seenAt = Math.min(arrivedAt, now);
         lastCountdownSec = sec;
         lastCountdownAt = seenAt;
+        long zero = seenAt + sec * 1000L;
+        if (countdownZeroAt < 0 || zero < countdownZeroAt) countdownZeroAt = zero;
 
         if (sec != lastTickSent) {
             if (lastTickSent < 0) dbg("Countdown seen: " + sec + (now - seenAt > 200 ? " (game was busy for " + (now - seenAt) + "ms)" : ""));
@@ -755,33 +776,70 @@ public final class DuelCore {
             if (state != State.ACTIVE || spot != Spot.IN_GAME) return; // decided by that tick
         }
 
-        int leaveAt = s.leaveAtSeconds;
-        if (leaveAt >= 0 && sec <= leaveAt) {
-            if (opponentConfirmed()) {
-                pendingLeave = false; // they're in this game with us: never dodge
-                if (!seenReported) reportSeen();
-                return;
-            }
-            if (!pendingLeave) {
-                // Not confirmed, and not told to dodge. If the other mod is reachable, trust the host's
-                // decision (it dodges clear wrong matches); only dodge on our own if we've lost touch.
-                if (holdSeq == seq) return; // same server, same map, countdowns started together: stay
-                p.note("Couldn't confirm " + opponent + " by the " + leaveAt + "s mark. Dodging...");
-                pendingToLobby = followerWaits() && !host;
-            }
-            doLeave();
-        }
+        // Leaving is done by the precise timer (see updateLeaveTimer); here we only confirm.
+        if (opponentConfirmed() && !seenReported) reportSeen();
     }
 
     // =====================================================================================
     // player side
     // =====================================================================================
 
+    private int armedSeq = -1;
+    private long armedAt;
+    private boolean armedToLobby;
+    private boolean noteShownForSeq;
+
+    /**
+     * Keep a precise leave timer armed while we're in a game whose countdown is running and we haven't
+     * confirmed our partner (and the host hasn't said "hold"), or the host told us to dodge.
+     * It fires leaveAtSeconds before the game starts, independent of how busy the game is.
+     */
+    private void updateLeaveTimer(long now) {
+        boolean inPlay = state == State.ACTIVE && spot == Spot.IN_GAME;
+        boolean confirmed = inPlay && opponentConfirmed();
+        boolean want = inPlay && countdownZeroAt > 0 && !confirmed && (pendingLeave || holdSeq != seq);
+        if (!want) {
+            if (armedSeq >= 0) {
+                if (confirmed) dbg("Leave timer cancelled: " + opponent + " confirmed in this game");
+                else if (holdSeq == seq) dbg("Leave timer cancelled: host says hold");
+                p.disarmLeave();
+                armedSeq = -1;
+            }
+            return;
+        }
+        boolean toLobby = pendingLeave ? pendingToLobby : (followerWaits() && !host);
+        // Going to the hub may need a second /hub ("Are you sure?"), so do it a second earlier.
+        long at = countdownZeroAt - (s.leaveAtSeconds + (toLobby ? 1 : 0)) * 1000L - s.leaveSafetyMs;
+        if (armedSeq != seq || armedAt != at || armedToLobby != toLobby) {
+            armedSeq = seq;
+            armedAt = at;
+            armedToLobby = toLobby;
+            String cmd = toLobby ? s.hubCommand : s.modes.getOrDefault(mode, s.modes.get(s.defaultMode));
+            dbg("Leave timer armed: " + cmd + " in " + (at - now) + "ms (game starts in " + (countdownZeroAt - now) + "ms)"
+                    + (pendingLeave ? " [told to dodge]" : " [not confirmed yet]"));
+            if (toLobby) hubPending = true;
+            p.armLeave(seq, at, cmd, toLobby);
+        }
+    }
+
+    /** The leave timer fired and already sent the command. Update our state (main thread). */
+    public void onLeaveFired(int firedSeq, boolean toLobby, long firedAt) {
+        dbg("Leave timer fired (" + (toLobby ? "hub" : "queue") + ", #" + firedSeq + ", game started in "
+                + (countdownZeroAt > 0 ? (countdownZeroAt - firedAt) + "ms" : "?") + ")");
+        armedSeq = -1;
+        if (firedSeq != seq || spot != Spot.IN_GAME || state != State.ACTIVE) return;
+        if (!pendingLeave) p.note("Couldn't confirm " + opponent + " before the countdown ended. Dodged.");
+        if (toLobby) goStandby(false);
+        else queueNow(true, false);
+    }
+
     private void landed(String server) {
         spot = Spot.IN_GAME;
         landedAt = now();
         landedServer = server;
         worldReady = false;
+        countdownZeroAt = -1;
+        hubPending = false;
         seenReported = false;
         mapReported = false;
         lastTickSent = -1;
@@ -805,15 +863,12 @@ public final class DuelCore {
         if (spot == Spot.IN_GAME) {
             pendingToLobby = toLobby;
             if ("at2".equals(when) && s.leaveAtSeconds >= 0) {
-                pendingLeave = true;
-                if (lastCountdownSec >= 0 && now() - lastCountdownAt < 1_500 && lastCountdownSec <= s.leaveAtSeconds) {
-                    doLeave();
-                } else {
-                    final int at = seq;
-                    schedule(s.leaveFallbackMs, () -> {
-                        if (pendingLeave && seq == at && state == State.ACTIVE) doLeave();
-                    });
-                }
+                pendingLeave = true; // the leave timer goes off just before the game starts
+                final int at = seq;
+                schedule(s.leaveFallbackMs, () -> {
+                    // no countdown ever showed up (e.g. still waiting for an opponent): leave anyway
+                    if (pendingLeave && seq == at && state == State.ACTIVE && countdownZeroAt < 0) doLeave();
+                });
             } else {
                 doLeave();
             }
@@ -836,6 +891,10 @@ public final class DuelCore {
     }
 
     private void queueNow(boolean dodge) {
+        queueNow(dodge, true);
+    }
+
+    private void queueNow(boolean dodge, boolean sendCommand) {
         seq++;
         spot = Spot.QUEUED;
         landedServer = null;
@@ -847,10 +906,12 @@ public final class DuelCore {
         clearTasks();
         if (host) refQueued(meKey, seq, false);
         else send(Msg.of("queued").put("seq", seq));
+        if (!sendCommand) return; // the leave timer already sent it
         if (reconnect != Reconnect.NONE) {
             queueAfterRejoin = true; // queue once we're back on the server
             return;
         }
+        dbg("Queue: " + s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)) + " (#" + seq + ")");
         if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
             p.error("You need to be on the server to queue.");
             cancel();
@@ -859,6 +920,10 @@ public final class DuelCore {
 
     /** Leave the game without queueing, and wait for an open game to join. */
     private void goStandby() {
+        goStandby(true);
+    }
+
+    private void goStandby(boolean sendCommand) {
         seq++;
         spot = Spot.STANDBY;
         landedServer = null;
@@ -878,13 +943,19 @@ public final class DuelCore {
         } else {
             p.note("Going to the hub; waiting for " + opponent + " to open a game...");
             hubPending = true;
-            p.runQueueCommand(s.hubCommand);
+            if (sendCommand) p.runQueueCommand(s.hubCommand);
         }
     }
 
     private void onMatched(String server) {
         if (state != State.ACTIVE) return;
         long now = now();
+        dbg("MATCHED on " + server);
+        p.disarmLeave();
+        armedSeq = -1;
+        hubPending = false;
+        if (reconnect == Reconnect.DISCONNECT_NEXT_TICK) reconnect = Reconnect.NONE; // don't leave the real match
+        queueAfterRejoin = false;
         protectUntil = now + PROTECT_MS;
         lingerUntil = now + LINGER_MS;
         lingerCode = myCode;
@@ -941,6 +1012,12 @@ public final class DuelCore {
     }
 
     private long lastSlowWarning;
+
+    private static String summary(Msg m) {
+        String e = m.encode();
+        // drop the routing fields
+        return e.replaceAll("(^|&)(from|mid|id)=[^&]*", "").replaceFirst("^&", "");
+    }
 
     private void dbg(String text) {
         p.log(text);
@@ -1064,6 +1141,7 @@ public final class DuelCore {
         if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mapsOk && !mine.held) {
             Long gap = commonTickGap(mine, theirs);
             if (gap != null && gap <= 250) {
+                dbg("Decision: hold (same server and map, countdowns " + gap + "ms apart)");
                 mine.held = true;
                 holdSeq = seq;
                 send(Msg.of("hold").put("seq", theirs.seq));
@@ -1084,6 +1162,7 @@ public final class DuelCore {
             String seekerKey = theyLeave ? oKey : meKey;
             String anchor = theyLeave ? me : opponent;
             if (notCommanded(seeker, now)) {
+                dbg("Decision: both alone in different empty games; " + (theyLeave ? opponent : me) + " goes to find the other");
                 if (!countAttempt()) return;
                 command(seeker, seekerKey, "now", "queue", 0,
                         "You're both in different empty games. Leaving to join " + anchor + "'s...");
@@ -1091,10 +1170,12 @@ public final class DuelCore {
             return;
         }
         if (aloneMine && theirs.standby && notCommanded(theirs, now)) {
+            dbg("Decision: " + me + " is alone in an open game; " + opponent + " comes to join");
             command(theirs, oKey, "now", "queue", 0, me + " is holding an open game. Queueing to join it...");
             return;
         }
         if (aloneTheirs && mine.standby && notCommanded(mine, now)) {
+            dbg("Decision: " + opponent + " is alone in an open game; " + me + " comes to join");
             command(mine, meKey, "now", "queue", 0, opponent + " is holding an open game. Queueing to join it...");
             return;
         }
@@ -1132,6 +1213,7 @@ public final class DuelCore {
             if (gap != null && gap > s.syncToleranceMs) why = "Same server but a different match (countdowns out of sync).";
         }
         if (why == null) return false;
+        dbg("Decision: " + (x == mine ? me : opponent) + " is in the wrong game: " + why);
         if (!countAttempt()) return true;
         // In a random player's game: dodge at the 2s mark. With followerWait, the follower waits outside the queue.
         boolean toLobby = followerWaits() && x == theirs;
@@ -1342,6 +1424,9 @@ public final class DuelCore {
         myCode = null;
         opponentCode = null;
         holdSeq = -1;
+        countdownZeroAt = -1;
+        if (armedSeq >= 0) p.disarmLeave();
+        armedSeq = -1;
         mine.reset(0, true);
         theirs.reset(0, true);
         attempts = 0;
@@ -1362,6 +1447,8 @@ public final class DuelCore {
     private void sendTo(String name, Msg m) {
         m.put("from", me);
         m.put("mid", newId());
+        String t0 = m.type();
+        if (!t0.equals("hb") && !t0.equals("ping") && !t0.equals("pong")) dbg("-> " + name + " " + summary(m));
         net.send(name, m.encode());
     }
 

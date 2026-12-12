@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.9.3.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.10.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -50,6 +50,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `/ds ping <player>` | Check that a player's DuelSync can be reached |
 | `/ds who` | Debug: every player name the mod can see in your game |
 | `/ds debug` | Print every check in chat with timings (to find delays) |
+| `/ds log` | Where the debug log is: `.minecraft/logs/duelsync-debug.log`. Send it (from both PCs) when something goes wrong |
 
 ## If challenges don't arrive
 
@@ -69,7 +70,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `repeatDelaySeconds` | `3` | Repeat mode: wait after a game before queueing again |
 | `sendingPattern` | matches `Sending you to X!` | Regex, group 1 = server name |
 | `countdownPattern` | matches `The game starts in 4 seconds!` | Checked in chat, action bar and titles. Group 1 = seconds |
-| `leaveAtSeconds` | `2` | Leave the wrong match at this countdown number (`-1` = right away) |
+| `dodgeSecondsBeforeStart` | `1` | Dodge a wrong match this long before the game starts. Sent by a precise timer, so a slow/loading game isn't late |
 | `leaveFallbackSeconds` | `10` | Told to leave but no countdown appears: leave after this long |
 | `syncToleranceMs2` | `800` | Backup check only: how close both players' countdowns must be |
 | `handshakeMove` | `true` | The handshake move. Your character jumps, taps shift and swings for about a second after landing |

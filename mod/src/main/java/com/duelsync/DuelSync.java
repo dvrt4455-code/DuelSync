@@ -15,7 +15,7 @@ import org.apache.logging.log4j.Logger;
 @Mod(modid = DuelSync.MODID, name = "DuelSync", version = DuelSync.VERSION, acceptedMinecraftVersions = "[1.8.9]")
 public class DuelSync {
     public static final String MODID = "duelsync";
-    public static final String VERSION = "2.9.3";
+    public static final String VERSION = "2.10.0";
     public static final Logger LOG = LogManager.getLogger("DuelSync");
 
     public static DuelConfig config;
@@ -39,6 +39,7 @@ public class DuelSync {
         String oldTopic = DuelCore.topicFor(config.channel, playerName);
         String newTopic = DuelCore.topicFor(config.channel, newName);
         LOG.info("Account changed: {} -> {}", playerName, newName);
+        DebugLog.write("Account changed: " + playerName + " -> " + newName);
         for (MqttClient r : relays) {
             r.unsubscribe(oldTopic);
             r.subscribe(newTopic);
@@ -62,6 +63,9 @@ public class DuelSync {
     public void init(FMLInitializationEvent event) {
         String name = Minecraft.getMinecraft().getSession().getUsername();
         playerName = name;
+        DebugLog.write("===== DuelSync " + VERSION + " started as " + name + " | channel " + config.channel
+                + " | relays " + config.relays + " | strategy " + config.core.strategy + " | followerWait "
+                + config.core.followerWait + " | leave " + config.core.leaveAtSeconds + "s before start =====");
 
         for (String hostPort : config.relays) {
             String host = hostPort.substring(0, hostPort.lastIndexOf(':'));
@@ -75,6 +79,7 @@ public class DuelSync {
                 @Override
                 public void onConnectionChanged(boolean connected) {
                     LOG.info("Relay {} {}", hostPort, connected ? "connected" : "disconnected");
+                    DebugLog.write("Relay " + hostPort + (connected ? " connected" : " disconnected"));
                 }
 
                 @Override

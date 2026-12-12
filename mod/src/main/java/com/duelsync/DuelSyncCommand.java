@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Client-side command: /duelsync (alias /ds). */
 public class DuelSyncCommand extends CommandBase {
-    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping", "who", "debug");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping", "who", "debug", "log");
 
     @Override
     public String getCommandName() {
@@ -87,6 +87,17 @@ public class DuelSyncCommand extends CommandBase {
                 out.note("You: " + DuelSync.playerName + " | relays connected: " + DuelSync.connectedRelays() + "/"
                         + DuelSync.relays.size() + " | channel: " + DuelSync.config.channel + " | v" + DuelSync.VERSION);
                 break;
+            case "log": {
+                java.io.File f = DebugLog.file();
+                net.minecraft.util.ChatComponentText link = new net.minecraft.util.ChatComponentText("[open the log folder]");
+                link.setChatStyle(new net.minecraft.util.ChatStyle()
+                        .setColor(net.minecraft.util.EnumChatFormatting.AQUA).setUnderlined(true)
+                        .setChatClickEvent(new net.minecraft.event.ClickEvent(
+                                net.minecraft.event.ClickEvent.Action.OPEN_FILE, f.getParentFile().getAbsolutePath())));
+                out.info("Debug log: " + f.getAbsolutePath() + " (send this file, plus the other player's, when something goes wrong)");
+                if (Minecraft.getMinecraft().thePlayer != null) Minecraft.getMinecraft().thePlayer.addChatMessage(link);
+                break;
+            }
             case "debug":
                 m.toggleDebug();
                 break;
@@ -141,6 +152,7 @@ public class DuelSyncCommand extends CommandBase {
         m.info("/ds ping <player> - check that a player's DuelSync can be reached");
         m.info("/ds who - show every player name the mod can see in your game");
         m.info("/ds debug - print every check in chat (to find delays)");
+        m.info("/ds log - where the debug log file is (send it to get help)");
     }
 
     @Override

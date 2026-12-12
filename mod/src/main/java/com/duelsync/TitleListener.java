@@ -31,6 +31,10 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
             if (text != null) {
                 final String clean = ClientEvents.clean(text);
                 final long arrivedAt = System.currentTimeMillis(); // before the game gets to it
+                if (clean.startsWith("Sending you to") || DuelSync.config.core.countdownPattern.matcher(clean).find()
+                        || clean.toLowerCase().contains("slow down") || clean.contains("Map")) {
+                    DebugLog.write("server says: " + clean);
+                }
                 Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onGameText(clean, arrivedAt));
             }
         } catch (Throwable t) {
