@@ -180,6 +180,8 @@ public final class DuelCore {
     private boolean hubPending;
     /** We sent /hub because /play got "slow down"; if /hub gets it too, fall back to reconnecting. */
     private long hubDodgeAt = -1;
+    /** We've left the game (the world changed to a hub/lobby) since we last landed: never disconnect then. */
+    private boolean outOfGame;
     /** The host says this game is very likely right (same server, map and countdown): don't self-dodge. */
     private int holdSeq = -1;
     private final List<long[]> taskTimes = new ArrayList<>();
@@ -764,7 +766,22 @@ public final class DuelCore {
         if (state != State.ACTIVE) return;
 
         // We tried leaving through the hub and the server said "slow down" to that too: disconnect instead.
-        if (hubDodgeAt >= 0 && now() - hubDodgeAt < 4_000 && state == State.ACTIVE && reconnect == Reconnect.NONE
+        // Already out of the game (in the hub/lobby) and told to slow down: just wait and queue again.
+        if (outOfGame && state == State.ACTIVE && spot == Spot.QUEUED && reconnect == Reconnect.NONE
+                && s.rateLimitPattern != null && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
+            hubDodgeAt = -1;
+            dodging = false;
+            dbg("Slow down while already in the hub/lobby: queueing again in 3s (no disconnect)");
+            p.note("Server says slow down. Queueing again in a few seconds...");
+            clearTasks();
+            final int at = seq;
+            schedule(3_000, () -> {
+                if (seq == at && spot == Spot.QUEUED) queueIfActive();
+            });
+            return;
+        }
+
+        if (hubDodgeAt >= 0 && now() - hubDodgeAt < 4_000 && !outOfGame && state == State.ACTIVE && reconnect == Reconnect.NONE
                 && s.rateLimitPattern != null && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
             hubDodgeAt = -1;
             hubPending = false;
@@ -909,6 +926,7 @@ public final class DuelCore {
         landedAt = now();
         landedServer = server;
         worldReady = false;
+        outOfGame = false;
         worldReadyAt = landedAt;
         countdownZeroAt = -1;
         prevTickArrival = -1;
@@ -1458,6 +1476,11 @@ public final class DuelCore {
      * Until then we don't count as "alone in an empty game" (slow loading would fool that).
      */
     public void onWorldLoaded() {
+        if (state == State.ACTIVE && spot != Spot.IN_GAME && !outOfGame) {
+            outOfGame = true; // left the game: we're in the hub / a lobby now
+            dbg("Left the game (now in a hub/lobby)");
+            return;
+        }
         if (state != State.ACTIVE || spot != Spot.IN_GAME || worldReady) return;
         worldReady = true;
         worldReadyAt = now();
