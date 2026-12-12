@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Client-side command: /duelsync (alias /ds). */
 public class DuelSyncCommand extends CommandBase {
-    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping", "who");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping", "who", "debug");
 
     @Override
     public String getCommandName() {
@@ -87,6 +87,9 @@ public class DuelSyncCommand extends CommandBase {
                 out.note("You: " + DuelSync.playerName + " | relays connected: " + DuelSync.connectedRelays() + "/"
                         + DuelSync.relays.size() + " | channel: " + DuelSync.config.channel + " | v" + DuelSync.VERSION);
                 break;
+            case "debug":
+                m.toggleDebug();
+                break;
             case "who":
                 who(out);
                 break;
@@ -137,6 +140,7 @@ public class DuelSyncCommand extends CommandBase {
         m.info("/ds status - relay connection and duel status");
         m.info("/ds ping <player> - check that a player's DuelSync can be reached");
         m.info("/ds who - show every player name the mod can see in your game");
+        m.info("/ds debug - print every check in chat (to find delays)");
     }
 
     @Override

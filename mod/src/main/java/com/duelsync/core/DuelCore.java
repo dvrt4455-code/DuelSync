@@ -106,6 +106,8 @@ public final class DuelCore {
         public long rejoinQueueDelayMs = 3_000;
         public long rejoinTimeoutMs = 30_000;
         public int maxReconnectTries = 3;
+        /** Print every check in chat (/ds debug). */
+        public boolean debug = false;
     }
 
     private enum State { IDLE, OUTGOING, ACTIVE, PLAYING }
@@ -247,6 +249,11 @@ public final class DuelCore {
     /** Called from the network thread. */
     public void receive(String payload) {
         if (payload != null && payload.length() < 4096) inbox.add(payload);
+    }
+
+    public void toggleDebug() {
+        s.debug = !s.debug;
+        p.info("Debug " + (s.debug ? "on: every check is printed in chat." : "off."));
     }
 
     public boolean isIdle() {
@@ -467,6 +474,12 @@ public final class DuelCore {
                 if (fromOpponent && host) {
                     long rtt = now - m.lng("ts", now);
                     if (rtt >= 0 && (rttMs < 0 || rtt < rttMs)) rttMs = rtt;
+                    if (rtt > 1_500 && now - lastSlowWarning > 60_000) {
+                        lastSlowWarning = now;
+                        p.note("The relay is slow right now (" + rtt / 2 + "ms each way), so checks may come late.");
+                        tellGuest("The relay is slow right now (" + rtt / 2 + "ms each way), so checks may come late.");
+                    }
+                    if (s.debug) dbg("Relay round trip " + rtt + "ms");
                     if (startPending) {
                         startPending = false;
                         startRound();
@@ -705,6 +718,7 @@ public final class DuelCore {
         lastCountdownAt = now;
 
         if (sec != lastTickSent) {
+            if (lastTickSent < 0) dbg("Countdown seen: " + sec);
             lastTickSent = sec;
             if (host) refTick(meKey, seq, sec, now);
             else send(Msg.of("tick").put("seq", seq).put("sec", sec));
@@ -742,7 +756,7 @@ public final class DuelCore {
         lastTickSent = -1;
         lastCountdownSec = -1;
         pendingLeave = false;
-        p.log("Landed on " + server + " (#" + seq + ")");
+        dbg("Landed on " + server + " (#" + seq + ")");
         if (host) refReport(meKey, seq, server);
         else send(Msg.of("report").put("seq", seq).put("server", server));
         shareCode(); // again, in case it got lost
@@ -750,7 +764,11 @@ public final class DuelCore {
 
     /** A command from the host: leave/queue now or at the 2s mark. */
     private void onGo(int based, String when, String then, long delay, String reason) {
-        if (based != seq || state != State.ACTIVE) return; // we already moved on
+        if (based != seq || state != State.ACTIVE) {
+            dbg("Ignored old command (" + when + "/" + then + " for #" + based + ", now #" + seq + ")");
+            return; // we already moved on
+        }
+        dbg("Command: " + then + " " + when + (delay > 0 ? " in " + delay + "ms" : ""));
         boolean toLobby = "lobby".equals(then);
         if (reason != null && !reason.isEmpty()) p.note(reason);
         if (spot == Spot.IN_GAME) {
@@ -874,9 +892,21 @@ public final class DuelCore {
 
     private void reportSeen() {
         seenReported = true;
-        p.log("Opponent " + opponent + " found in our game");
-        if (host) refSeen(meKey, seq);
-        else send(Msg.of("seen").put("seq", seq));
+        dbg("Saw " + opponent + " in this game -> match");
+        if (host) {
+            refSeen(meKey, seq);
+        } else {
+            send(Msg.of("seen").put("seq", seq));
+            // Seeing them is proof: lock in the match now instead of waiting for the host's reply.
+            onMatched(landedServer == null ? "?" : landedServer);
+        }
+    }
+
+    private long lastSlowWarning;
+
+    private void dbg(String text) {
+        p.log(text);
+        if (s.debug) p.note("[debug " + (now() % 100_000) + "] " + text);
     }
 
     private void shareCode() {

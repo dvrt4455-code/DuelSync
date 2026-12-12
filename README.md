@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.9.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.9.1.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -49,6 +49,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `/ds status` | Relay connection and duel status |
 | `/ds ping <player>` | Check that a player's DuelSync can be reached |
 | `/ds who` | Debug: every player name the mod can see in your game |
+| `/ds debug` | Print every check in chat with timings (to find delays) |
 
 ## If challenges don't arrive
 

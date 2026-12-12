@@ -26,6 +26,7 @@ public class ClientEvents {
             if (inWorld) new McPlatform().note("Now using account " + current + " (was " + old + ").");
         }
 
+        if (inWorld) ensureReader(mc);
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
         DuelSync.core.tick();
@@ -66,6 +67,20 @@ public class ClientEvents {
             pipeline.addAfter("decoder", TitleListener.NAME, new TitleListener());
         } else if (pipeline.get("packet_handler") != null) {
             pipeline.addBefore("packet_handler", TitleListener.NAME, new TitleListener());
+        }
+    }
+
+    /** Make sure our packet reader is in the connection (some setups skip the connect event). */
+    private void ensureReader(Minecraft mc) {
+        try {
+            if (mc.getNetHandler() == null || mc.getNetHandler().getNetworkManager() == null) return;
+            ChannelPipeline pipeline = mc.getNetHandler().getNetworkManager().channel().pipeline();
+            if (pipeline.get(TitleListener.NAME) != null) return;
+            if (pipeline.get("decoder") != null) pipeline.addAfter("decoder", TitleListener.NAME, new TitleListener());
+            else if (pipeline.get("packet_handler") != null) pipeline.addBefore("packet_handler", TitleListener.NAME, new TitleListener());
+            DuelSync.LOG.info("Installed packet reader");
+        } catch (Exception e) {
+            DuelSync.LOG.warn("Couldn't install packet reader: {}", e.toString());
         }
     }
 

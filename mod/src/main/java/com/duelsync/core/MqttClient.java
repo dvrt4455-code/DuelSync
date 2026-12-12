@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Tiny MQTT 3.1.1 client (QoS 0 only) so the mod needs no extra libraries.
@@ -33,6 +35,12 @@ public final class MqttClient {
     private volatile boolean running = true;
     private volatile Socket socket;
     private int packetId = 1;
+    /** Sends happen here, so a slow relay never holds up the game or the other relay. */
+    private final ExecutorService sender = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "DuelSync-MQTT-Send");
+        t.setDaemon(true);
+        return t;
+    });
 
     public MqttClient(String host, int port, Listener listener) {
         this.host = host;
@@ -105,7 +113,9 @@ public final class MqttClient {
         writeString(body, topic);
         byte[] p = payload.getBytes(StandardCharsets.UTF_8);
         body.write(p, 0, p.length);
-        return write(packet(0x30, body.toByteArray()));
+        final byte[] packet = packet(0x30, body.toByteArray());
+        sender.execute(() -> write(packet));
+        return true;
     }
 
     // ------------------------------------------------------------------ internals
