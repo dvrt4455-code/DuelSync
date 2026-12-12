@@ -9,13 +9,17 @@ Bob accepts                  -> both mods run the mode's /play command
 "Sending you to mini183AK!"  -> both mods compare server names
   different servers          -> both leave at the 2s countdown mark and requeue
   same server                -> each mod confirms the opponent is IN its own game:
-                                - secret handshake move: one quick burst of jump + 2-4 shift
-                                  taps + 1-3 arm swings (random per duel, only the two mods
+                                - secret handshake move: one quick burst of jump + 2-3 shift
+                                  taps + 1-2 arm swings (random per duel, only the two mods
                                   know it), with a fixed rhythm; each mod watches the other
                                   players for the opponent's exact burst
                                   (works even when the server hides names before the match)
                                 - or the opponent's name in the scoreboard / loaded players
                                 - different map names in the sidebar = different match
+                                - countdown started but the opponent hasn't landed anywhere
+                                  = different match (decided in ~1s)
+both /play commands are timed to go out at the same moment (relay delay measured);
+when one player dodges a wrong match, the other leaves at the same time
      opponent confirmed      -> "Matched with Bob!"  (never leaves a game the opponent is in)
      not found               -> backup: compare countdown timing; leave at 2s if it's another duel
 dodging and server says "Woah there, slow down!" -> disconnect, reconnect, queue again and carry on
@@ -32,7 +36,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.4.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.5.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 

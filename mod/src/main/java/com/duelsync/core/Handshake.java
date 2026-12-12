@@ -4,7 +4,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * The handshake move: one quick burst of jump + N shift taps + M arm swings.
+ * The handshake move: one quick burst of jump + 2-3 shift taps + 1-2 arm swings.
  * The code ("N,M") is random per duel and shared only with the opponent's mod,
  * so seeing a player do exactly that burst means it really is the opponent,
  * even when the server hides names before the match.
@@ -14,7 +14,7 @@ public final class Handshake {
     public static final long JUMP_HOLD = 100;
     public static final long TAP_START = 100, TAP_EVERY = 300, TAP_HOLD = 150;
     public static final long SWING_START = 150, SWING_EVERY = 350;
-    public static final long CYCLE = 1_700;
+    public static final long CYCLE = 1_500;
 
     // ---- reading
     static final long BURST_END_QUIET = 400; // no events for this long = burst finished
@@ -27,7 +27,7 @@ public final class Handshake {
     }
 
     public static boolean isValidCode(String c) {
-        return c != null && c.matches("[2-4],[1-3]");
+        return c != null && c.matches("[2-3],[1-2]");
     }
 
     public static int taps(String code) {

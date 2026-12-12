@@ -64,7 +64,11 @@ public final class DuelCore {
         public long presenceDelayMs = 1_500;
         /** Handshake move: works even when the server hides real names before the match. */
         public boolean sneakSignal = true;
-        public long signalStartDelayMs = 500;
+        public long signalStartDelayMs = 0;
+        /** Countdown started but the opponent hasn't landed anywhere within this long = not in our game. */
+        public long landGraceMs = 1_200;
+        /** Extra margin when scheduling both /play commands for the same moment. */
+        public long syncLeadMs = 250;
         /** Compare map names: different maps = different matches. */
         public boolean mapCheck = true;
         public Pattern sendingPattern;
@@ -145,6 +149,10 @@ public final class DuelCore {
     private Runnable refDeadlineAction;
     private long rttMs = -1;
     private int roundFirstAttempt = 1;
+    private boolean startPending;
+    /** The next "queue" should make an in-game player leave right away (partner already left). */
+    private boolean leaveNowFlag;
+    private long startPendingUntil;
     private boolean nextRoundScheduled;
     private int pingsLeft;
     private long nextPingAt;
@@ -310,6 +318,10 @@ public final class DuelCore {
                     nextPingAt = now + 10_000; // keep measuring: relay delay changes
                     send(Msg.of("ping").put("ts", now));
                 }
+                if (startPending && now >= startPendingUntil) {
+                    startPending = false;
+                    startAttempt(1, 0, "");
+                }
                 if (refDeadlineAction != null && now >= refDeadline && state != State.IDLE) {
                     Runnable r = refDeadlineAction;
                     refDeadlineAction = null;
@@ -398,7 +410,9 @@ public final class DuelCore {
                     round = 1;
                     roundFirstAttempt = 1;
                     shareSignal();
-                    startAttempt(1, 0, "");
+                    // Measure the relay delay first so both /play commands can go out at the same moment.
+                    startPending = true;
+                    startPendingUntil = now + 1_500;
                 } else if (!fromOpponent) {
                     // Accepted a challenge we no longer have.
                     sendTo(from, Msg.of("ended").put("id", id).put("reason", "That challenge is no longer valid."));
@@ -429,6 +443,10 @@ public final class DuelCore {
                 if (fromOpponent && host) {
                     long rtt = now - m.lng("ts", now);
                     if (rtt >= 0 && (rttMs < 0 || rtt < rttMs)) rttMs = rtt;
+                    if (startPending) {
+                        startPending = false;
+                        startAttempt(1, 0, "");
+                    }
                 }
                 return;
 
@@ -439,7 +457,8 @@ public final class DuelCore {
             case "queue":
                 if (fromOpponent && !host) {
                     round = m.integer("round", round);
-                    onQueue(m.integer("attempt", 1), m.integer("max", s.maxAttempts), m.lng("delay", 0), m.str("reason"));
+                    onQueue(m.integer("attempt", 1), m.integer("max", s.maxAttempts), m.lng("delay", 0), m.str("reason"),
+                            "1".equals(m.str("now")));
                 }
                 return;
             case "same_server":
@@ -452,6 +471,11 @@ public final class DuelCore {
             // ---- either -> host
             case "seen":
                 if (fromOpponent && host) refSeen();
+                return;
+            case "leave_now":
+                if (fromOpponent && pendingLeave && m.integer("attempt", -1) == attempt && state == State.QUEUEING) {
+                    leaveNow();
+                }
                 return;
             case "map":
                 if (fromOpponent && host) refMap(fromKey, m.integer("attempt", -1), m.str("map"));
@@ -700,6 +724,10 @@ public final class DuelCore {
     // =====================================================================================
 
     private void onQueue(int n, int max, long delay, String reason) {
+        onQueue(n, max, delay, reason, false);
+    }
+
+    private void onQueue(int n, int max, long delay, String reason, boolean leaveImmediately) {
         if (n <= attempt) return; // we already left on our own and moved to this attempt
         boolean newRound = state == State.PLAYING;
         if (newRound) {
@@ -716,7 +744,8 @@ public final class DuelCore {
         if (inServer && s.leaveAtSeconds >= 0) {
             pendingLeave = true;
             p.note(reason + " Leaving at the " + s.leaveAtSeconds + "s mark (attempt " + n + "/" + max + ")...");
-            if (lastCountdownSec >= 0 && now() - lastCountdownAt < 1_500 && lastCountdownSec <= s.leaveAtSeconds) {
+            if (leaveImmediately
+                    || (lastCountdownSec >= 0 && now() - lastCountdownAt < 1_500 && lastCountdownSec <= s.leaveAtSeconds)) {
                 leaveNow();
             } else {
                 schedule(s.leaveFallbackMs, () -> {
@@ -740,6 +769,7 @@ public final class DuelCore {
             return;
         }
         queueNow(true);
+        send(Msg.of("leave_now").put("attempt", attempt)); // so we both get back in the queue together
     }
 
     /** Is the opponent in our game? Their name is here, or someone here did their secret sneak pattern. */
@@ -751,7 +781,7 @@ public final class DuelCore {
     private void shareSignal() {
         if (!s.sneakSignal) return;
         if (myPattern == null) {
-            myPattern = Handshake.code(2 + random.nextInt(3), 1 + random.nextInt(3)); // 2-4 shift taps, 1-3 swings
+            myPattern = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2)); // 2-3 shift taps, 1-2 swings
         }
         send(Msg.of("signal").put("pattern", myPattern));
     }
@@ -824,10 +854,16 @@ public final class DuelCore {
         reports.clear();
         ticks.clear();
         maps.clear();
+        startPending = false;
         setDeadline(s.attemptTimeoutMs + delay, () -> nextAttempt("Nobody got into a match."));
-        send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", delay).put("reason", reason)
-                .put("round", round));
-        onQueue(n, s.maxAttempts, delay, reason);
+        // Fire both /play commands at the same moment: we wait a bit longer, by the relay delay.
+        long oneWay = rttMs > 0 ? rttMs / 2 : 150;
+        long hostDelay = delay + oneWay + s.syncLeadMs;
+        long guestDelay = Math.max(0, hostDelay - oneWay);
+        send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", guestDelay).put("reason", reason)
+                .put("round", round).put("now", leaveNowFlag ? "1" : "0"));
+        onQueue(n, s.maxAttempts, hostDelay, reason, leaveNowFlag);
+        leaveNowFlag = false;
     }
 
     private void nextAttempt(String reason) {
@@ -870,10 +906,22 @@ public final class DuelCore {
     }
 
     private void refTick(String key, int att, int sec, long seenAt) {
-        if (att != refAttempt || phase != Phase.VERIFY || sec < 0) return;
+        if (att != refAttempt || sec < 0) return;
         Map<Integer, Long> mine = ticks.computeIfAbsent(key, k -> new HashMap<>());
         if (mine.containsKey(sec)) return;
         mine.put(sec, seenAt);
+
+        if (phase == Phase.QUEUE) {
+            // The countdown only starts once both players of a match are in. If the opponent hasn't
+            // even landed anywhere by now (plus a little relay delay), they're not in this game.
+            String otherKey = key.equals(meKey) ? opponent.toLowerCase() : meKey;
+            if (!reports.containsKey(otherKey) && mine.size() == 1) {
+                setDeadline(s.landGraceMs, () -> nextAttempt("The countdown started without " +
+                        (otherKey.equals(meKey) ? me : opponent) + ": wrong match."));
+            }
+            return;
+        }
+        if (phase != Phase.VERIFY) return;
 
         String otherKey = key.equals(meKey) ? opponent.toLowerCase() : meKey;
         Map<Integer, Long> other = ticks.get(otherKey);
@@ -922,6 +970,7 @@ public final class DuelCore {
 
     private void refLeft(int att) {
         if (att != refAttempt) return;
+        leaveNowFlag = true; // they already left: the other player should leave right away too
         nextAttempt(opponent + " couldn't confirm the match in time.");
     }
 
@@ -1038,6 +1087,10 @@ public final class DuelCore {
         nextRoundScheduled = false;
         myPattern = null;
         opponentPattern = null;
+        startPending = false;
+        leaveNowFlag = false;
+        mapReported = false;
+        maps.clear();
         roundFirstAttempt = 1;
         clearTasks();
     }
