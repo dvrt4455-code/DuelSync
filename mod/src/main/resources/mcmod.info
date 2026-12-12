@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "${modid}",
+    "name": "DuelSync",
+    "description": "Challenge another DuelSync player and get queued into the same duel.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "updateUrl": "",
+    "authorList": ["You"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]
