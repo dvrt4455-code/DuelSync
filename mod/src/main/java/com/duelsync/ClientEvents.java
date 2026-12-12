@@ -3,19 +3,11 @@ package com.duelsync;
 import io.netty.channel.ChannelPipeline;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.EnumChatFormatting;
-import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 
 public class ClientEvents {
-    @SubscribeEvent
-    public void onChat(ClientChatReceivedEvent event) {
-        if (event.message == null) return;
-        String text = clean(event.message.getUnformattedText());
-        DuelSync.core.onGameText(text);
-    }
-
     private boolean wasInWorld;
     private Boolean shownConnected; // what we last told the player about the relay
     private long relayDownSince = System.currentTimeMillis();
@@ -64,11 +56,15 @@ public class ClientEvents {
         }
     }
 
-    /** Forge 1.8.9 has no event for on-screen titles, so peek at title packets as they arrive. */
+    /** Read chat and title packets as they arrive (see TitleListener). */
     @SubscribeEvent
     public void onConnect(FMLNetworkEvent.ClientConnectedToServerEvent event) {
         ChannelPipeline pipeline = event.manager.channel().pipeline();
-        if (pipeline.get(TitleListener.NAME) == null && pipeline.get("packet_handler") != null) {
+        if (pipeline.get(TitleListener.NAME) != null) return;
+        // As early as possible (right after packets are decoded), ahead of other mods' handlers.
+        if (pipeline.get("decoder") != null) {
+            pipeline.addAfter("decoder", TitleListener.NAME, new TitleListener());
+        } else if (pipeline.get("packet_handler") != null) {
             pipeline.addBefore("packet_handler", TitleListener.NAME, new TitleListener());
         }
     }

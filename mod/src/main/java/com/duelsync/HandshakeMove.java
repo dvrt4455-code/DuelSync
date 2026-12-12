@@ -2,11 +2,9 @@ package com.duelsync;
 
 import com.duelsync.core.Handshake;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.world.World;
-import org.lwjgl.input.Keyboard;
-import org.lwjgl.input.Mouse;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -14,6 +12,10 @@ import java.util.Map;
 /**
  * Performs the handshake move (jump + shift taps + arm swings in one burst) and
  * reads the same move from the other players in our world.
+ *
+ * The move is sent straight to the server (sneak packets, a jump, arm swings) instead of
+ * pressing keys, so other mods that control the keys every tick (like a duels bot) can't
+ * cancel it, and the player's own keys are left alone.
  */
 public final class HandshakeMove {
     private static final Minecraft mc = Minecraft.getMinecraft();
@@ -55,12 +57,14 @@ public final class HandshakeMove {
         long now = System.currentTimeMillis();
 
         // ---- perform
-        if (code != null && mc.thePlayer != null) {
+        if (code != null && mc.thePlayer != null && mc.getNetHandler() != null) {
             long elapsed = now - startedAt;
             Handshake.Action a = Handshake.at(code, elapsed, lastElapsed < 0 ? elapsed - 1 : lastElapsed);
             lastElapsed = elapsed;
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindSneak.getKeyCode(), a.sneak);
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindJump.getKeyCode(), a.jump);
+            if (a.sneak != sneakSent) {
+                sendSneak(a.sneak);
+            }
+            if (a.jump && mc.thePlayer.onGround) mc.thePlayer.jump();
             if (a.swingNow) mc.thePlayer.swingItem(); // arm swing only, doesn't hit anything
             holding = true;
         } else if (holding) {
@@ -89,21 +93,24 @@ public final class HandshakeMove {
         }
     }
 
-    /** Give the keys back (pressed only if the player is physically holding them). */
-    private static void release() {
-        holding = false;
-        if (mc.gameSettings == null) return;
-        restore(mc.gameSettings.keyBindSneak.getKeyCode());
-        restore(mc.gameSettings.keyBindJump.getKeyCode());
+    private static boolean sneakSent;
+
+    private static void sendSneak(boolean sneak) {
+        if (mc.thePlayer == null || mc.getNetHandler() == null) return;
+        mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(mc.thePlayer,
+                sneak ? C0BPacketEntityAction.Action.START_SNEAKING : C0BPacketEntityAction.Action.STOP_SNEAKING));
+        sneakSent = sneak;
     }
 
-    private static void restore(int key) {
-        boolean down;
-        try {
-            down = key < 0 ? Mouse.isButtonDown(key + 100) : key > 0 && Keyboard.isKeyDown(key);
-        } catch (Exception e) {
-            down = false;
+    /** Stop the move; if we left the server thinking we sneak, tell it we stopped. */
+    private static void release() {
+        holding = false;
+        if (sneakSent) {
+            if (mc.thePlayer != null && mc.thePlayer.isSneaking()) {
+                sneakSent = false; // the player is really sneaking: leave it to the game
+            } else {
+                sendSneak(false);
+            }
         }
-        KeyBinding.setKeyBindState(key, down);
     }
 }

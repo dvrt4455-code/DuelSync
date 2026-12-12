@@ -253,6 +253,11 @@ public final class DuelCore {
         return state == State.IDLE;
     }
 
+    /** Finding a match or playing one (not just an invite waiting). */
+    public boolean isBusy() {
+        return state == State.ACTIVE || state == State.PLAYING;
+    }
+
     public boolean isReconnecting() {
         return reconnect != Reconnect.NONE;
     }

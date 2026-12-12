@@ -15,7 +15,7 @@ import org.apache.logging.log4j.Logger;
 @Mod(modid = DuelSync.MODID, name = "DuelSync", version = DuelSync.VERSION, acceptedMinecraftVersions = "[1.8.9]")
 public class DuelSync {
     public static final String MODID = "duelsync";
-    public static final String VERSION = "2.8.0";
+    public static final String VERSION = "2.9.0";
     public static final Logger LOG = LogManager.getLogger("DuelSync");
 
     public static DuelConfig config;
@@ -24,6 +24,14 @@ public class DuelSync {
     public static String playerName;
     /** Last relay problem, shown to the player if it can't connect. */
     public static volatile String lastRelayProblem = "still connecting";
+
+    /**
+     * For other mods (e.g. a duels bot): true while a DuelSync duel is finding a match or playing one.
+     * During that time DuelSync handles queueing, dodging and reconnecting; the bot should only fight.
+     */
+    public static boolean isBusy() {
+        return core != null && core.isBusy();
+    }
 
     /** Follow account switches: listen for challenges under the new name. */
     public static void switchName(String newName) {

@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.8.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.9.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -80,6 +80,12 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
 | `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |
 | `rejoinQueueDelaySeconds` | `3` | Wait after rejoining before queueing again |
+
+## With a duels bot (Duck Dueller)
+
+DuelSync works alongside the Duck Dueller bot (with its `duelsync-compat` change): while a DuelSync duel is active, the bot skips its own queueing, dodging, reconnecting and lobby movement and only fights. Other mods can check `com.duelsync.DuelSync.isBusy()`.
+
+The handshake move is sent straight to the server (not through the keys), and chat/titles are read right after packets are decoded, so another mod can't cancel or hide them.
 
 ## Good to know
 
