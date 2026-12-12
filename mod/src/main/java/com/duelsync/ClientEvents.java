@@ -30,6 +30,12 @@ public class ClientEvents {
             if (inWorld) new McPlatform().note("Now using account " + current + " (was " + old + ").");
         }
 
+        if (mc.currentScreen instanceof net.minecraft.client.gui.GuiDisconnected && mc.currentScreen != lastDisconnectScreen) {
+            lastDisconnectScreen = mc.currentScreen;
+            String why = disconnectReason(mc.currentScreen);
+            DebugLog.write("Disconnected by the server: " + why);
+            if (DuelSync.core.isBusy()) new McPlatform().note("Disconnected: " + why);
+        }
         if (inWorld) ensureReader(mc);
         if (inWorld && mc.theWorld != lastWorld) DuelSync.core.onWorldLoaded(); // sent to a new game: it's loaded now
         lastWorld = mc.theWorld;
@@ -90,6 +96,23 @@ public class ClientEvents {
         } catch (Exception e) {
             DuelSync.LOG.warn("Couldn't install packet reader: {}", e.toString());
         }
+    }
+
+    private Object lastDisconnectScreen;
+
+    /** The text on the "disconnected" screen (its fields are found by type, so it works with any mappings). */
+    private static String disconnectReason(Object screen) {
+        try {
+            for (java.lang.reflect.Field f : screen.getClass().getDeclaredFields()) {
+                if (net.minecraft.util.IChatComponent.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    Object msg = f.get(screen);
+                    if (msg != null) return clean(((net.minecraft.util.IChatComponent) msg).getUnformattedText());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "(unknown)";
     }
 
     public static String clean(String s) {

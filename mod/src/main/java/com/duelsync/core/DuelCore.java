@@ -132,7 +132,8 @@ public final class DuelCore {
         public long hubRequeueDelayMs = 2_500;
         public long rejoinQueueDelayMs = 3_000;
         public long rejoinTimeoutMs = 30_000;
-        public int maxReconnectTries = 3;
+        /** Reconnects in a row without getting back into a game, before giving up (waits double each time). */
+        public int maxReconnectTries = 5;
         /** Print every check in chat (/ds debug). */
         public boolean debug = false;
     }
@@ -1053,6 +1054,7 @@ public final class DuelCore {
         lastCountdownSec = -1;
         pendingLeave = false;
         awaitingSwitch = switchMarkers;
+        reconnectTries = 0; // we're properly back in the game system
         if (s.lookSignal) {
             // a new head-angle code for every game: the one we already sent as "next", so the partner has it now
             myLook = nextLook != null ? nextLook : LookCode.random(random);
@@ -1649,6 +1651,7 @@ public final class DuelCore {
             case WAITING:
                 if (now >= reconnectAt) {
                     reconnectTries++;
+                    dbg("Reconnecting (try " + reconnectTries + " of " + s.maxReconnectTries + ")");
                     reconnect = Reconnect.CONNECTING;
                     reconnectAt = now + s.rejoinTimeoutMs;
                     p.reconnect();
@@ -1662,7 +1665,7 @@ public final class DuelCore {
                         if (state != State.IDLE) endLocal("Couldn't reconnect to the server.", true);
                     } else {
                         reconnect = Reconnect.WAITING;
-                        reconnectAt = now + s.reconnectDelayMs;
+                        reconnectAt = now + reconnectBackoff();
                     }
                 }
                 break;
@@ -1724,7 +1727,8 @@ public final class DuelCore {
     public void onJoinedServer() {
         if (reconnect != Reconnect.CONNECTING) return;
         reconnect = Reconnect.NONE;
-        reconnectTries = 0;
+        // reconnectTries is NOT reset here: the server sometimes lets us in and drops us again seconds later.
+        // It's reset once we actually land in a game (landed()).
         if (queueAfterRejoin && state == State.ACTIVE) {
             queueAfterRejoin = false;
             p.note("Back on the server. Queueing again...");
@@ -1747,15 +1751,22 @@ public final class DuelCore {
             return;
         }
         if (reconnectTries >= s.maxReconnectTries) {
-            p.error("Can't get back on the server. Duel cancelled.");
+            p.error("Can't stay on the server (dropped " + reconnectTries + " times in a row). Duel cancelled.");
             cancel();
             return;
         }
-        p.note("Not on the server right now. Reconnecting, then queueing again...");
-        dbg("Queue failed: not connected; reconnecting (try " + (reconnectTries + 1) + ")");
+        long wait = reconnectBackoff();
+        p.note("Not on the server right now. Reconnecting in " + wait / 1000 + "s, then queueing again...");
+        dbg("Queue failed: not connected; reconnecting in " + wait + "ms (after " + reconnectTries + " tries)");
         queueAfterRejoin = true;
         reconnect = Reconnect.WAITING;
-        reconnectAt = now() + s.reconnectDelayMs;
+        reconnectAt = now() + wait;
+    }
+
+    /** 5s, 10s, 20s, 40s, then 60s: don't hammer a server that keeps dropping us. */
+    private long reconnectBackoff() {
+        long wait = s.reconnectDelayMs << Math.min(reconnectTries, 4);
+        return Math.min(60_000, wait);
     }
 
     // =====================================================================================
