@@ -52,8 +52,8 @@ public final class DuelCore {
         boolean opponentPresent(String name);
         /** Perform the handshake move with this code ("taps,swings"), repeating; null = stop. */
         void setSignal(String code);
-        /** Has some other player in our world just done the handshake move with this code? */
-        boolean sawSignal(String code);
+        /** Has some other player in our world done the handshake move with this code since this time? */
+        boolean sawSignal(String code, long sinceMillis);
         /** The map name shown in our game (scoreboard sidebar), or null if not known. */
         String currentMap();
         /**
@@ -158,6 +158,7 @@ public final class DuelCore {
     private long landedAt;
     private String landedServer;
     private boolean worldReady;
+    private long worldReadyAt;
     /** When the game will start (wall clock), from the countdown; -1 = unknown. */
     private long countdownZeroAt = -1;
     /** When the previous countdown line arrived (to spot lines that were held back and arrive bunched). */
@@ -539,13 +540,26 @@ public final class DuelCore {
                 }
                 return;
             case "matched":
-                if (fromOpponent && !host) onMatched(m.str("server"));
+                if (fromOpponent && !host) {
+                    if (spot == Spot.IN_GAME && m.str("server").equals(landedServer)) onMatched(m.str("server"));
+                    else dbg("Ignored 'matched' for " + m.str("server") + ": we're not in that game");
+                }
                 return;
             case "note":
                 if (fromOpponent && !host) p.note(m.str("text"));
                 return;
             case "hold":
-                if (fromOpponent && !host && m.integer("seq", -1) == seq) holdSeq = seq;
+                if (fromOpponent && !host && m.integer("seq", -1) == seq) {
+                    holdSeq = seq;
+                    if (pendingLeave) dbg("Hold: cancelling the earlier dodge order");
+                    pendingLeave = false;
+                }
+                return;
+            case "partner_left":
+                if (fromOpponent && !host && spot == Spot.IN_GAME && seenReported) {
+                    dbg(opponent + " left our game: not confirmed any more");
+                    seenReported = false;
+                }
                 return;
 
             // ---- player -> host
@@ -848,6 +862,7 @@ public final class DuelCore {
         landedAt = now();
         landedServer = server;
         worldReady = false;
+        worldReadyAt = landedAt;
         countdownZeroAt = -1;
         prevTickArrival = -1;
         hubPending = false;
@@ -1007,7 +1022,9 @@ public final class DuelCore {
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
         if (p.opponentPresent(opponent)) return true;
-        return s.sneakSignal && opponentCode != null && p.sawSignal(opponentCode);
+        // Only bursts seen in THIS game: "Sending you to" arrives before the old world is gone.
+        long since = Math.max(landedAt, worldReadyAt);
+        return s.sneakSignal && opponentCode != null && spot == Spot.IN_GAME && p.sawSignal(opponentCode, since);
     }
 
     private void reportSeen() {
@@ -1131,8 +1148,8 @@ public final class DuelCore {
         String oKey = opponent.toLowerCase();
 
         // --- match?
-        if (mine.seen || theirs.seen) {
-            refMatched(mine.server != null ? mine.server : theirs.server);
+        if ((mine.seen || theirs.seen) && mine.landed && theirs.landed && mine.server.equals(theirs.server)) {
+            refMatched(mine.server);
             return;
         }
         // Countdown timing can only CONFIRM a match when the handshake move is off: two different games
@@ -1155,6 +1172,10 @@ public final class DuelCore {
                 dbg("Decision: hold (same server and map, countdowns " + gap + "ms apart)");
                 mine.held = true;
                 holdSeq = seq;
+                if (pendingLeave) dbg("Hold: cancelling the earlier dodge order");
+                pendingLeave = false; // better evidence than whatever ordered the dodge
+                mine.commandedSeq = -1;
+                theirs.commandedSeq = -1;
                 send(Msg.of("hold").put("seq", theirs.seq));
             }
         }
@@ -1267,7 +1288,22 @@ public final class DuelCore {
 
     private void refQueued(String key, int seqNo, boolean standby) {
         Rec r = rec(key);
-        if (seqNo > r.seq) r.reset(seqNo, standby);
+        if (seqNo > r.seq) {
+            boolean wasInGame = r.landed;
+            r.reset(seqNo, standby);
+            if (wasInGame && state == State.ACTIVE) {
+                if (r == theirs) {
+                    mine.seen = false;
+                    if (spot == Spot.IN_GAME && seenReported) {
+                        dbg(opponent + " left our game: not confirmed any more");
+                        seenReported = false;
+                    }
+                } else {
+                    theirs.seen = false;
+                    send(Msg.of("partner_left"));
+                }
+            }
+        }
         else if (seqNo == r.seq && !r.landed && r.ticks.isEmpty()) r.standby = standby;
     }
 
@@ -1377,6 +1413,7 @@ public final class DuelCore {
     public void onWorldLoaded() {
         if (state != State.ACTIVE || spot != Spot.IN_GAME || worldReady) return;
         worldReady = true;
+        worldReadyAt = now();
         dbg("World loaded (" + (now() - landedAt) + "ms after being sent)");
         if (host) refReady(meKey, seq);
         else send(Msg.of("ready").put("seq", seq));

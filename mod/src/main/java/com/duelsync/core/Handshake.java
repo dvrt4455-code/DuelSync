@@ -80,7 +80,7 @@ public final class Handshake {
         private boolean started, sneaking, ruined, inBurst, cleanStart;
         private long sneakSince, lastActivity, burstStart, burstLast;
         private int taps, swings;
-        private final Deque<long[]> recent = new ArrayDeque<>(); // {taps, swings, span}
+        private final Deque<long[]> recent = new ArrayDeque<>(); // {taps, swings, span, endedAt}
         /** For the debug log. */
         public int bursts;
         public String lastBurst = "";
@@ -123,7 +123,7 @@ public final class Handshake {
 
             if (inBurst && !sneaking && now - burstLast > BURST_END_QUIET) {
                 if (cleanStart && !ruined) {
-                    recent.addLast(new long[]{taps, swings, burstLast - burstStart});
+                    recent.addLast(new long[]{taps, swings, burstLast - burstStart, burstLast});
                     while (recent.size() > 4) recent.removeFirst();
                 }
                 bursts++;
@@ -136,10 +136,16 @@ public final class Handshake {
 
         /** Did this player do exactly this burst: right counts AND the right rhythm/length? */
         public boolean saw(String code) {
+            return saw(code, Long.MIN_VALUE);
+        }
+
+        /** Same, but only bursts that started after {@code since} (not left over from a previous game). */
+        public boolean saw(String code, long since) {
             if (!isValidCode(code)) return false;
             int t = taps(code), w = swings(code);
             long span = expectedSpan(t, w);
             for (long[] b : recent) {
+                if (b[3] - b[2] < since) continue;
                 if (b[0] == t && b[1] == w && Math.abs(b[2] - span) <= SPAN_SLACK) return true;
             }
             return false;

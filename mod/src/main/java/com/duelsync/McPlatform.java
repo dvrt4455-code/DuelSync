@@ -76,8 +76,8 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
-    public boolean sawSignal(String code) {
-        return HandshakeMove.saw(code);
+    public boolean sawSignal(String code, long sinceMillis) {
+        return HandshakeMove.saw(code, sinceMillis);
     }
 
     /** Reads "Map: X" (or whatever mapPattern says) from the scoreboard sidebar. */
