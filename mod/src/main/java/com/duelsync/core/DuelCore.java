@@ -107,11 +107,12 @@ public final class DuelCore {
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         /** Dodge this many seconds before the game starts (precise timer). */
-        public int leaveAtSeconds = 1;
+        public int leaveAtSeconds = 2;
         /** Send the leave a little earlier than that, for the trip to the server. */
         public long leaveSafetyMs = 250;
         /** Host says "probably the same game" but nothing seen yet (e.g. one side still loading): wait until this close to the start. */
-        public long lastChanceMs = 1000;
+        /** "Last chance" (host thinks it's our game, not seen yet) leaves this long before the start: same as a normal dodge. */
+        public long lastChanceMs = 2250;
         /** The server refuses /play ("slow down") if the last one was this recent: leave via the hub instead. */
         public long playCooldownMs = 4_500;
         public long leaveFallbackMs = 10_000;
@@ -162,7 +163,9 @@ public final class DuelCore {
     private long nextHeartbeat;
     private String myCode;
     private String opponentCode;
-    private String myLook, opponentLook, lingerLook;
+    private String myLook, opponentLook;
+    /** The head-angle code for our next game, sent ahead so the partner has it before we land. */
+    private String nextLook;
     /** Saw the partner's head-angle signal in this game, for this try. */
     private int lookSeenSeq = -1;
     /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
@@ -380,10 +383,9 @@ public final class DuelCore {
         if (signalWanted) p.setSignal(myCode);
         else if (s.sneakSignal && lingerCode != null && now < lingerUntil) p.setSignal(lingerCode); // let the partner confirm too
         else p.setSignal(null);
-        boolean lookWanted = s.lookSignal && myLook != null && state == State.ACTIVE && spot == Spot.IN_GAME;
-        if (lookWanted) p.setLook(myLook);
-        else if (s.lookSignal && lingerLook != null && now < lingerUntil) p.setLook(lingerLook);
-        else p.setLook(null);
+        // Stop turning the head as soon as the match is confirmed (the partner learns it from the relay).
+        boolean lookWanted = s.lookSignal && myLook != null && state == State.ACTIVE && spot == Spot.IN_GAME && !seenReported;
+        p.setLook(lookWanted ? myLook : null);
 
         if (state == State.ACTIVE && spot == Spot.IN_GAME) {
             if (!seenReported && opponentConfirmed()) {
@@ -559,9 +561,13 @@ public final class DuelCore {
 
             case "code":
                 if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
-                if (fromOpponent && LookCode.parse(m.str("look")) != null && !m.str("look").equals(opponentLook)) {
-                    opponentLook = m.str("look");
-                    p.setPartnerLook(opponentLook);
+                if (fromOpponent && LookCode.parse(m.str("look")) != null) {
+                    // watch for both their current code and the one they'll use in their next game
+                    String want = m.str("look") + (LookCode.parse(m.str("next")) != null ? ";" + m.str("next") : "");
+                    if (!want.equals(opponentLook)) {
+                        opponentLook = want;
+                        p.setPartnerLook(opponentLook);
+                    }
                 }
                 return;
 
@@ -598,10 +604,16 @@ public final class DuelCore {
 
             // ---- player -> host
             case "queued":
-                if (fromOpponent && host) refQueued(fromKey, m.integer("seq", -1), false);
+                if (fromOpponent && host) {
+                    unmatchIfPartnerLeft(m.integer("seq", -1));
+                    refQueued(fromKey, m.integer("seq", -1), false);
+                }
                 return;
             case "standby":
-                if (fromOpponent && host) refQueued(fromKey, m.integer("seq", -1), true);
+                if (fromOpponent && host) {
+                    unmatchIfPartnerLeft(m.integer("seq", -1));
+                    refQueued(fromKey, m.integer("seq", -1), true);
+                }
                 return;
             case "report":
                 if (fromOpponent && host) refReport(fromKey, m.integer("seq", -1), m.str("server"));
@@ -932,8 +944,8 @@ public final class DuelCore {
             return;
         }
         boolean toLobby = pendingLeave ? pendingToLobby : (followerWaits() && !host);
-        // Going to the hub may need a second /hub ("Are you sure?"), so do it a second earlier.
-        long at = countdownZeroAt - (s.leaveAtSeconds + (toLobby ? 1 : 0)) * 1000L - s.leaveSafetyMs;
+        // Same time for /hub and /play: an "Are you sure?" from /hub is answered at once (hubConfirmPattern).
+        long at = countdownZeroAt - s.leaveAtSeconds * 1000L - s.leaveSafetyMs;
         boolean lastChance = !pendingLeave && holdSeq == seq;
         if (lastChance) {
             // Host thinks it's probably our game, but we haven't seen the move yet (the partner may still be
@@ -944,7 +956,7 @@ public final class DuelCore {
         // /play would be refused ("slow down") if our last one is too recent at that moment: leave via the hub
         // straight away (a second earlier, in case it asks "Are you sure?") and queue again after the cooldown.
         boolean viaHub = !toLobby && at - lastPlayAt < s.playCooldownMs;
-        if (viaHub) at = Math.min(at, countdownZeroAt - (s.leaveAtSeconds + 1) * 1000L - s.leaveSafetyMs);
+
         if (armedSeq != seq || armedAt != at || armedToLobby != toLobby || armedViaHub != viaHub) {
             armedSeq = seq;
             armedAt = at;
@@ -1002,7 +1014,11 @@ public final class DuelCore {
         lastCountdownSec = -1;
         pendingLeave = false;
         awaitingSwitch = switchMarkers;
-        if (s.lookSignal) myLook = LookCode.random(random); // a new head-angle code for every game (sent below)
+        if (s.lookSignal) {
+            // a new head-angle code for every game: the one we already sent as "next", so the partner has it now
+            myLook = nextLook != null ? nextLook : LookCode.random(random);
+            nextLook = LookCode.random(random);
+        }
         dbg("Landed on " + server + " (#" + seq + ")");
         if (host) refReport(meKey, seq, server);
         else send(Msg.of("report").put("seq", seq).put("server", server));
@@ -1103,6 +1119,26 @@ public final class DuelCore {
         }
     }
 
+    /**
+     * Host, repeat mode: we confirmed the match, but at the same moment the partner's dodge went off and they
+     * left (their "matched" came too late). The fight hasn't started, so undo the match and carry on: we keep
+     * this game open (re-checked from scratch) and the partner comes back.
+     */
+    private void unmatchIfPartnerLeft(int theirSeq) {
+        if (state != State.PLAYING || !repeat || spot != Spot.IN_GAME) return;
+        long now = now();
+        if (now > protectUntil) return;
+        if (countdownZeroAt > 0 && now > countdownZeroAt - 1000) return; // too late: the fight is starting
+        if (theirs == null || theirSeq <= theirs.seq) return; // nothing new from them
+        dbg(opponent + " left right as the match was confirmed (their dodge went off first): not matched after all");
+        p.note(opponent + " left just before the match. Keeping this game open for them...");
+        state = State.ACTIVE;
+        seenReported = false;
+        lookSeenSeq = -1;
+        protectUntil = 0;
+        lingerUntil = 0;
+    }
+
     private void onMatched(String server) {
         if (state != State.ACTIVE) return;
         long now = now();
@@ -1115,7 +1151,6 @@ public final class DuelCore {
         protectUntil = now + PROTECT_MS;
         lingerUntil = now + LINGER_MS;
         lingerCode = myCode;
-        lingerLook = myLook;
         String opp = opponent;
         if (repeat) {
             state = State.PLAYING;
@@ -1142,7 +1177,6 @@ public final class DuelCore {
         protectUntil = 0;
         lingerUntil = 0;
         lingerCode = null;
-        lingerLook = null;
         state = State.ACTIVE;
         lastHeard = now;
         nextHeartbeat = now + s.heartbeatMs;
@@ -1188,7 +1222,8 @@ public final class DuelCore {
     private void shareCode() {
         if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
         if (myLook == null) myLook = LookCode.random(random);
-        send(Msg.of("code").put("code", myCode).put("look", myLook));
+        if (nextLook == null) nextLook = LookCode.random(random);
+        send(Msg.of("code").put("code", myCode).put("look", myLook).put("next", nextLook));
     }
 
     private boolean followerWaits() {
@@ -1657,6 +1692,7 @@ public final class DuelCore {
         opponentCode = null;
         opponentLook = null;
         myLook = null;
+        nextLook = null;
         p.setPartnerLook(null);
         holdSeq = -1;
         hubDodgeAt = -1;

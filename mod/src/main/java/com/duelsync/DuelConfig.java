@@ -88,8 +88,11 @@ public class DuelConfig {
                 "Regex for the 'Sending you to <server>!' message. Group 1 must be the server name."), DEFAULT_SENDING);
         core.countdownPattern = compile(c.getString("countdownPattern", "duels", DEFAULT_COUNTDOWN,
                 "Regex for the pre-match countdown (checked in chat, action bar and titles). Group 1 must be the seconds left."), DEFAULT_COUNTDOWN);
-        if (c.hasCategory("duels")) c.getCategory("duels").remove("leaveAtSeconds");
-        core.leaveAtSeconds = c.getInt("dodgeSecondsBeforeStart", "duels", 1, 0, 4,
+        if (c.hasCategory("duels")) {
+            c.getCategory("duels").remove("leaveAtSeconds");
+            c.getCategory("duels").remove("dodgeSecondsBeforeStart"); // old default was 1s: too late sometimes
+        }
+        core.leaveAtSeconds = c.getInt("leaveSecondsBeforeStart", "duels", 2, 1, 4,
                 "When in the wrong match, dodge this many seconds before the game starts (sent by a precise timer, "
                         + "so a busy/slow game doesn't make it late).");
         core.leaveFallbackMs = 1000L * c.getInt("leaveFallbackSeconds", "duels", 10, 1, 120,

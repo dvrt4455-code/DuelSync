@@ -62,14 +62,16 @@ public final class LookCode {
      * Not thread-safe; use from one thread (or synchronize).
      */
     public static final class Watcher {
-        private int[] want;
+        private java.util.List<int[]> want; // the partner's current and next codes
         private boolean reported;
         private final Map<Integer, java.util.ArrayDeque<long[]>> history = new HashMap<>(); // {yaw, pitch, at}
 
         /** Set the code to look for. Returns the entity already showing it (from history), or -1. */
-        public int setWanted(String code, long now) {
-            int[] w = parse(code);
-            if (w == null ? want == null : want != null && java.util.Arrays.equals(w, want)) return -1;
+        public int setWanted(String codes, long now) {
+            java.util.List<int[]> w = new java.util.ArrayList<>();
+            if (codes != null) for (String c : codes.split(";")) if (parse(c) != null) w.add(parse(c));
+            if (w.isEmpty()) w = null;
+            if (sameCodes(w, want)) return -1;
             want = w;
             reported = false;
             if (w == null) return -1;
@@ -116,8 +118,19 @@ public final class LookCode {
             return d <= 1;
         }
 
+        private static boolean sameCodes(java.util.List<int[]> a, java.util.List<int[]> b) {
+            if (a == null || b == null) return a == b;
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) if (!java.util.Arrays.equals(a.get(i), b.get(i))) return false;
+            return true;
+        }
+
         private boolean check(java.util.ArrayDeque<long[]> h, long now) {
-            int[] w = want;
+            for (int[] w : want) if (check(h, now, w)) return true;
+            return false;
+        }
+
+        private boolean check(java.util.ArrayDeque<long[]> h, long now, int[] w) {
             boolean gotA = false, gotB = false;
             long lastA = 0, lastB = 0;
             for (long[] sample : h) {
