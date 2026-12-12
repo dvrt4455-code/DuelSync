@@ -44,7 +44,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | Setting | Default | |
 |---|---|---|
 | `relayHost` / `relayPort` | `broker.hivemq.com` / `1883` | Public relay. If it's ever down, `broker.emqx.io` also works. Everyone must use the same one |
-| `channel` | `duelsync-v1` | Change it to something unique for your server (e.g. `myserver-duels-8231`) and give everyone the same value |
+| `channel` | private random name | Already unique to this build, so everyone with this jar shares it automatically. Only change it if you want a new private channel (then everyone needs the same value) |
 | `queueCommand` | `/play duels_op_duel` | |
 | `sendingPattern` | matches `Sending you to X!` | Regex, group 1 = server name |
 | `countdownPattern` | matches `The game starts in 4 seconds!` | Checked in chat, action bar and titles. Group 1 = seconds |
@@ -55,7 +55,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 
 ## Good to know
 
-- The relay is public and free, run by someone else. It can be slow or go down, and anyone who knows your channel name and the message format could send fake messages. The worst a fake message can do is show a fake invite or make you requeue: the mod only ever runs `queueCommand`.
+- The relay is public and free, run by someone else. It can be slow or go down, and anyone who somehow learned your channel name and the message format could send fake messages. The worst a fake message can do is show a fake invite or make you requeue: the mod only ever runs `queueCommand`.
 - The countdown check accounts for relay delay by measuring the round trip between the two mods.
 - Two separate duels on the same mini server that start within `syncToleranceMs` of each other would look like one match.
 

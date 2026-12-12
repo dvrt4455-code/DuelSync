@@ -13,6 +13,9 @@ public class DuelConfig {
     // Matches "The game starts in 5 seconds!", "Starting in 3s", or a title that is just "5".
     public static final String DEFAULT_COUNTDOWN = "(?i)^(?:.*\\b(?:starts?|starting|begins?|beginning) in )?(\\d{1,2})(?:s| seconds?)?!?$";
 
+    /** Private channel for this server's players (random, so strangers on the public relay won't stumble into it). */
+    public static final String DEFAULT_CHANNEL = "duelsync-96b8ee017aae";
+
     public final String relayHost;
     public final int relayPort;
     public final String channel;
@@ -28,9 +31,15 @@ public class DuelConfig {
                 "Public MQTT relay the mods use to talk to each other. Everyone must use the same one.");
         relayPort = c.getInt("relayPort", "relay", 1883, 1, 65535,
                 "Relay port (plain MQTT).");
-        channel = c.getString("channel", "relay", "duelsync-v1",
+        String ch = c.getString("channel", "relay", DEFAULT_CHANNEL,
                 "Channel name. Only players with the same channel can see each other. "
-                        + "Change it to something unique for your server and give everyone the same value.");
+                        + "Everyone using this build already shares the same private channel, so you normally don't need to change it.");
+        if (ch.equals("duelsync-v1")) {
+            // Old shared default from an earlier version: move to this build's private channel.
+            c.get("relay", "channel", DEFAULT_CHANNEL).set(DEFAULT_CHANNEL);
+            ch = DEFAULT_CHANNEL;
+        }
+        channel = ch;
 
         queueCommand = c.getString("queueCommand", "duels", "/play duels_op_duel",
                 "Command used to queue (and requeue) for the duel.");
