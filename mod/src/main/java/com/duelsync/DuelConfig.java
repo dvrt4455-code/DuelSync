@@ -19,8 +19,10 @@ public class DuelConfig {
     public static final String DEFAULT_RATE_LIMIT =
             "(?i)(slow down|too (fast|quickly|many)|don'?t spam|do not spam|please wait|wait (a|before)|cool ?down|rate ?limit)";
 
-    public final String relayHost;
-    public final int relayPort;
+    public static final String DEFAULT_RELAYS = "broker.emqx.io:1883,broker.hivemq.com:1883";
+
+    /** host:port entries. The mod connects to all of them and sends through all of them. */
+    public final java.util.List<String> relays = new java.util.ArrayList<>();
     public final String channel;
     public final String queueCommand;
     public final boolean sounds;
@@ -30,10 +32,21 @@ public class DuelConfig {
         Configuration c = new Configuration(file);
         c.load();
 
-        relayHost = c.getString("relayHost", "relay", "broker.hivemq.com",
-                "Public MQTT relay the mods use to talk to each other. Everyone must use the same one.");
-        relayPort = c.getInt("relayPort", "relay", 1883, 1, 65535,
-                "Relay port (plain MQTT).");
+        // Old single-relay settings from earlier versions are no longer used.
+        if (c.hasCategory("relay")) {
+            c.getCategory("relay").remove("relayHost");
+            c.getCategory("relay").remove("relayPort");
+        }
+        String list = c.getString("relays", "relay", DEFAULT_RELAYS,
+                "Public MQTT relays (host:port, comma separated). The mod connects to all of them and sends every "
+                        + "message through each, so it keeps working if one is down or blocked. Players need at least one in common.");
+        for (String r : list.split(",")) {
+            r = r.trim();
+            if (r.matches("[A-Za-z0-9.\\-]+:\\d{1,5}")) relays.add(r);
+        }
+        if (relays.isEmpty()) {
+            for (String r : DEFAULT_RELAYS.split(",")) relays.add(r);
+        }
         String ch = c.getString("channel", "relay", DEFAULT_CHANNEL,
                 "Channel name. Only players with the same channel can see each other. "
                         + "Everyone using this build already shares the same private channel, so you normally don't need to change it.");

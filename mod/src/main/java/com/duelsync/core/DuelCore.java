@@ -124,6 +124,10 @@ public final class DuelCore {
     /** The last queue command was us leaving (dodging) a wrong match. */
     private boolean dodging;
 
+    // ---- /ds ping
+    private String probeTarget;
+    private long probeSentAt;
+
     /** Incoming invites: id -> challenger name. */
     private final Map<String, String> invites = new LinkedHashMap<>();
     private final Map<String, Long> inviteTimes = new HashMap<>();
@@ -140,6 +144,9 @@ public final class DuelCore {
         return prefix + "/" + name.toLowerCase();
     }
 
+    /** Message ids seen recently (the same message can arrive through more than one relay). */
+    private final java.util.LinkedHashSet<String> seenIds = new java.util.LinkedHashSet<>();
+
     /** Called from the network thread. */
     public void receive(String payload) {
         if (payload != null && payload.length() < 4096) inbox.add(payload);
@@ -155,7 +162,17 @@ public final class DuelCore {
         String raw;
         while ((raw = inbox.poll()) != null) {
             try {
-                handle(Msg.decode(raw), now);
+                Msg msg = Msg.decode(raw);
+                String mid = msg.str("mid");
+                if (!mid.isEmpty()) {
+                    if (!seenIds.add(mid)) continue; // duplicate from another relay
+                    if (seenIds.size() > 500) {
+                        Iterator<String> it = seenIds.iterator();
+                        it.next();
+                        it.remove();
+                    }
+                }
+                handle(msg, now);
             } catch (Exception e) {
                 p.log("Bad message: " + raw + " (" + e + ")");
             }
@@ -180,9 +197,16 @@ public final class DuelCore {
 
         tickReconnect(now);
 
+        if (probeTarget != null && now - probeSentAt > 5_000) {
+            p.error("No reply from " + probeTarget + ". They're offline, don't have DuelSync running, "
+                    + "or are on a different DuelSync build/channel.");
+            probeTarget = null;
+        }
+
         if (state == State.OUTGOING) {
             if (!delivered && now >= deliveryDeadline) {
-                endLocal(opponent + " didn't respond. They might not be online with DuelSync.", true);
+                endLocal(opponent + " didn't respond. They're offline, don't have DuelSync running, or are on a different build. "
+                        + "Try /ds ping " + opponent + ".", true);
                 return;
             }
             if (now >= inviteDeadline) {
@@ -238,6 +262,18 @@ public final class DuelCore {
         if (fromOpponent) lastHeard = now;
 
         switch (m.type()) {
+            case "probe":
+                sendTo(from, Msg.of("probe_ack").put("ts", m.str("ts")));
+                return;
+
+            case "probe_ack":
+                if (probeTarget != null && probeTarget.equalsIgnoreCase(from)) {
+                    long rtt = now - m.lng("ts", now);
+                    p.info(from + " is online with DuelSync (round trip " + rtt + "ms). Challenges will reach them.");
+                    probeTarget = null;
+                }
+                return;
+
             case "challenge":
                 if (state != State.IDLE) {
                     sendTo(from, Msg.of("busy").put("id", id));
@@ -398,6 +434,19 @@ public final class DuelCore {
         inviteTimes.remove(id);
         sendTo(from, Msg.of("decline").put("id", id));
         p.info("Declined " + from + "'s challenge.");
+    }
+
+    /** Check whether another player's mod can be reached. */
+    public void ping(String target) {
+        if (!checkConnected()) return;
+        if (!target.matches("[A-Za-z0-9_]{1,16}")) {
+            p.error("That isn't a valid player name.");
+            return;
+        }
+        probeTarget = target;
+        probeSentAt = now();
+        sendTo(target, Msg.of("probe").put("ts", probeSentAt));
+        p.note("Pinging " + target + "...");
     }
 
     public void cancel() {
@@ -759,6 +808,7 @@ public final class DuelCore {
 
     private void sendTo(String name, Msg m) {
         m.put("from", me);
+        m.put("mid", newId());
         net.send(name, m.encode());
     }
 

@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Client-side command: /duelsync (alias /ds). */
 public class DuelSyncCommand extends CommandBase {
-    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "status");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "status", "ping");
 
     @Override
     public String getCommandName() {
@@ -75,6 +75,12 @@ public class DuelSyncCommand extends CommandBase {
                 break;
             case "status":
                 for (String line : m.status()) out.info(line);
+                out.note("You: " + DuelSync.playerName + " | relays connected: " + DuelSync.connectedRelays() + "/"
+                        + DuelSync.relays.size() + " | channel: " + DuelSync.config.channel + " | v" + DuelSync.VERSION);
+                break;
+            case "ping":
+                if (arg == null) out.error("Usage: /ds ping <player>");
+                else m.ping(arg);
                 break;
             default:
                 help(out);
@@ -87,6 +93,7 @@ public class DuelSyncCommand extends CommandBase {
         m.info("/ds decline [player] - decline an invite");
         m.info("/ds cancel - cancel your current duel");
         m.info("/ds status - relay connection and duel status");
+        m.info("/ds ping <player> - check that a player's DuelSync can be reached");
     }
 
     @Override
@@ -94,7 +101,7 @@ public class DuelSyncCommand extends CommandBase {
         if (args.length == 1) {
             return getListOfStringsMatchingLastWord(args, SUBCOMMANDS);
         }
-        if (args.length == 2 && (args[0].equalsIgnoreCase("challenge") || args[0].equalsIgnoreCase("c"))) {
+        if (args.length == 2 && (args[0].equalsIgnoreCase("challenge") || args[0].equalsIgnoreCase("c") || args[0].equalsIgnoreCase("ping"))) {
             List<String> names = new ArrayList<>();
             NetHandlerPlayClient net = Minecraft.getMinecraft().getNetHandler();
             if (net != null) {

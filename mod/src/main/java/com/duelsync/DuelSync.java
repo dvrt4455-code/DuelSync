@@ -15,12 +15,21 @@ import org.apache.logging.log4j.Logger;
 @Mod(modid = DuelSync.MODID, name = "DuelSync", version = DuelSync.VERSION, acceptedMinecraftVersions = "[1.8.9]")
 public class DuelSync {
     public static final String MODID = "duelsync";
-    public static final String VERSION = "2.0.0";
+    public static final String VERSION = "2.1.0";
     public static final Logger LOG = LogManager.getLogger("DuelSync");
 
     public static DuelConfig config;
     public static DuelCore core;
-    public static MqttClient relay;
+    public static final java.util.List<MqttClient> relays = new java.util.ArrayList<>();
+    public static String playerName;
+    /** Last relay problem, shown to the player if it can't connect. */
+    public static volatile String lastRelayProblem = "still connecting";
+
+    public static int connectedRelays() {
+        int n = 0;
+        for (MqttClient r : relays) if (r.isConnected()) n++;
+        return n;
+    }
 
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
@@ -30,39 +39,48 @@ public class DuelSync {
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         String name = Minecraft.getMinecraft().getSession().getUsername();
+        playerName = name;
 
-        relay = new MqttClient(config.relayHost, config.relayPort, new MqttClient.Listener() {
-            @Override
-            public void onMessage(String topic, String payload) {
-                core.receive(payload);
-            }
+        for (String hostPort : config.relays) {
+            String host = hostPort.substring(0, hostPort.lastIndexOf(':'));
+            int port = Integer.parseInt(hostPort.substring(hostPort.lastIndexOf(':') + 1));
+            relays.add(new MqttClient(host, port, new MqttClient.Listener() {
+                @Override
+                public void onMessage(String topic, String payload) {
+                    core.receive(payload);
+                }
 
-            @Override
-            public void onConnectionChanged(boolean connected) {
-                LOG.info(connected ? "Relay connected" : "Relay disconnected");
-            }
+                @Override
+                public void onConnectionChanged(boolean connected) {
+                    LOG.info("Relay {} {}", hostPort, connected ? "connected" : "disconnected");
+                }
 
-            @Override
-            public void onLog(String message) {
-                LOG.info("[relay] {}", message);
-            }
-        });
+                @Override
+                public void onLog(String message) {
+                    LOG.info("[relay {}] {}", hostPort, message);
+                    if (message.startsWith("Connection problem")) lastRelayProblem = hostPort + ": " + message;
+                }
+            }));
+        }
 
         DuelCore.Transport transport = new DuelCore.Transport() {
             @Override
             public boolean isConnected() {
-                return relay.isConnected();
+                return connectedRelays() > 0;
             }
 
             @Override
             public void send(String toName, String payload) {
-                relay.publish(DuelCore.topicFor(config.channel, toName), payload);
+                String topic = DuelCore.topicFor(config.channel, toName);
+                for (MqttClient r : relays) r.publish(topic, payload);
             }
         };
 
         core = new DuelCore(name, new McPlatform(), transport, config.core);
-        relay.subscribe(DuelCore.topicFor(config.channel, name));
-        relay.start();
+        for (MqttClient r : relays) {
+            r.subscribe(DuelCore.topicFor(config.channel, name));
+            r.start();
+        }
 
         ClientEvents events = new ClientEvents();
         MinecraftForge.EVENT_BUS.register(events);

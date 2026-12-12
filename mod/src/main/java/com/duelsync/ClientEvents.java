@@ -16,6 +16,8 @@ public class ClientEvents {
     }
 
     private boolean wasInWorld;
+    private Boolean shownConnected; // what we last told the player about the relay
+    private long relayDownSince = System.currentTimeMillis();
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
@@ -25,6 +27,30 @@ public class ClientEvents {
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
         DuelSync.core.tick();
+        if (inWorld) showRelayStatus();
+    }
+
+    /** Tell the player (once per change) whether the mod can reach the relay. */
+    private void showRelayStatus() {
+        long now = System.currentTimeMillis();
+        boolean connected = DuelSync.connectedRelays() > 0;
+        McPlatform out = new McPlatform();
+        if (connected) {
+            relayDownSince = 0;
+            if (shownConnected != Boolean.TRUE) {
+                out.note("Connected to DuelSync (" + DuelSync.connectedRelays() + "/" + DuelSync.relays.size()
+                        + " relays) as " + DuelSync.playerName + ".");
+                shownConnected = Boolean.TRUE;
+            }
+        } else {
+            if (relayDownSince == 0) relayDownSince = now;
+            if (shownConnected != Boolean.FALSE && now - relayDownSince > 10_000) {
+                out.error("Can't reach any DuelSync relay (" + String.join(", ", DuelSync.config.relays) + "). "
+                        + DuelSync.lastRelayProblem + ". Your network (or a firewall/antivirus) may be blocking port 1883. "
+                        + "Duels won't work until this connects.");
+                shownConnected = Boolean.FALSE;
+            }
+        }
     }
 
     /** Forge 1.8.9 has no event for on-screen titles, so peek at title packets as they arrive. */

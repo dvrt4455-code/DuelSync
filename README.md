@@ -1,7 +1,7 @@
 # DuelSync (Minecraft 1.8.9 Forge)
 
 Challenge another DuelSync player. The mod queues you both and keeps requeueing until you land in the same duel.
-**No server to host:** the mods talk to each other through a free public relay (MQTT).
+**No server to host:** the mods talk to each other through two free public relays (MQTT) at once, so it keeps working if one is down.
 
 ```
 /ds challenge Bob            -> Bob gets [ACCEPT] [DECLINE] in chat
@@ -24,7 +24,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.0.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.1.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -39,12 +39,19 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `/ds decline [player]` | Decline |
 | `/ds cancel` | Cancel your duel |
 | `/ds status` | Relay connection and duel status |
+| `/ds ping <player>` | Check that a player's DuelSync can be reached |
+
+## If challenges don't arrive
+
+1. When you join a server, chat should say **Connected to DuelSync (x/2 relays)**. A red "Can't reach any DuelSync relay" means your network, firewall or antivirus is blocking port 1883.
+2. Run `/ds ping <player>`. "No reply" means they're offline, not running the mod, or on a different build.
+3. Both players must use a jar built from the same version of this repo (`/ds status` shows the channel and version).
 
 ## Settings (`.minecraft/config/duelsync.cfg`)
 
 | Setting | Default | |
 |---|---|---|
-| `relayHost` / `relayPort` | `broker.hivemq.com` / `1883` | Public relay. If it's ever down, `broker.emqx.io` also works. Everyone must use the same one |
+| `relays` | `broker.emqx.io:1883,broker.hivemq.com:1883` | Public relays. The mod uses all of them at once; players need at least one in common |
 | `channel` | private random name | Already unique to this build, so everyone with this jar shares it automatically. Only change it if you want a new private channel (then everyone needs the same value) |
 | `queueCommand` | `/play duels_op_duel` | |
 | `sendingPattern` | matches `Sending you to X!` | Regex, group 1 = server name |
@@ -59,7 +66,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 
 ## Good to know
 
-- The relay is public and free, run by someone else. It can be slow or go down, and anyone who somehow learned your channel name and the message format could send fake messages. The worst a fake message can do is show a fake invite or make you requeue: the mod only ever runs `queueCommand`.
+- The relays are public and free, run by others. They can be slow or go down, and anyone who somehow learned your channel name and the message format could send fake messages. The worst a fake message can do is show a fake invite or make you requeue: the mod only ever runs `queueCommand`.
 - The countdown check accounts for relay delay by measuring the round trip between the two mods.
 - Two separate duels on the same mini server that start within `syncToleranceMs` of each other would look like one match.
 

@@ -45,11 +45,22 @@ public class McPlatform implements DuelCore.Platform {
 
     @Override
     public void invite(String id, String from) {
-        chat(prefix()
-                .appendSibling(colored(from + " challenged you to a duel! ", EnumChatFormatting.YELLOW))
-                .appendSibling(button("[ACCEPT]", EnumChatFormatting.GREEN, "/ds accept " + id, "Click to accept"))
-                .appendSibling(new ChatComponentText(" "))
+        String line = EnumChatFormatting.GOLD + "" + EnumChatFormatting.STRIKETHROUGH + "-----------------------------------------------------";
+        chat(new ChatComponentText(line));
+        chat(new ChatComponentText("  ")
+                .appendSibling(colored(from, EnumChatFormatting.AQUA))
+                .appendSibling(colored(" challenged you to a duel!", EnumChatFormatting.YELLOW)));
+        chat(new ChatComponentText("  ")
+                .appendSibling(button("[ACCEPT]", EnumChatFormatting.GREEN, "/ds accept " + id, "Click to accept the duel"))
+                .appendSibling(new ChatComponentText("   "))
                 .appendSibling(button("[DECLINE]", EnumChatFormatting.RED, "/ds decline " + id, "Click to decline")));
+        chat(new ChatComponentText(line));
+
+        if (mc.ingameGUI != null) {
+            mc.ingameGUI.displayTitle(null, null, 5, 60, 15);
+            mc.ingameGUI.displayTitle(null, EnumChatFormatting.YELLOW + "Click [ACCEPT] in chat", -1, -1, -1);
+            mc.ingameGUI.displayTitle(EnumChatFormatting.AQUA + from + EnumChatFormatting.GOLD + " wants to duel!", null, -1, -1, -1);
+        }
         sound("random.orb");
     }
 
