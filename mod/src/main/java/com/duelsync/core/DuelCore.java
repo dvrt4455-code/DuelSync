@@ -25,12 +25,14 @@ public final class DuelCore {
 
     /** What the core needs from the game. */
     public interface Platform {
-        /** Run the queue command. Return false if not on a server. */
-        boolean runQueueCommand();
+        /** Run a queue command (e.g. /play duels_op_duel). Return false if not on a server. */
+        boolean runQueueCommand(String command);
+        /** Is this player in our current game (scoreboard team or loaded in the world)? */
+        boolean opponentPresent(String name);
         void info(String text);
         void note(String text);   // less important, shown gray
         void error(String text);
-        void invite(String id, String from);
+        void invite(String id, String from, String mode, boolean repeat);
         void matched(String opponent, String server);
         void log(String text);
         /** Leave the Minecraft server (remember which one). Return false if not on a server. */
@@ -46,6 +48,14 @@ public final class DuelCore {
     }
 
     public static final class Settings {
+        /** mode name -> queue command, e.g. "op" -> "/play duels_op_duel" */
+        public Map<String, String> modes = new LinkedHashMap<>();
+        public String defaultMode = "op";
+        /** Line that means the game is over (end-of-game stats or "won the duel!"). */
+        public Pattern gameEndPattern;
+        public long repeatDelayMs = 3_000;
+        /** Wait this long after landing before trusting the scoreboard/world (old server's data is cleared). */
+        public long presenceDelayMs = 1_500;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         public int leaveAtSeconds = 2;
@@ -55,12 +65,12 @@ public final class DuelCore {
         public long reportWindowMs = 10_000;
         public long attemptTimeoutMs = 60_000;
         public long verifyTimeoutMs = 20_000;
-        public long syncToleranceMs = 500;
+        public long syncToleranceMs = 800;
         public long inviteTimeoutMs = 60_000;
         public long deliveryTimeoutMs = 8_000;
         public long peerTimeoutMs = 45_000;
         public long heartbeatMs = 15_000;
-        /** "Slow down" style server message. Lines containing ": " (player chat) are ignored. */
+        /** "Slow down" style server message. Player chat lines are ignored. */
         public Pattern rateLimitPattern;
         public long reconnectDelayMs = 3_000;
         public long rejoinQueueDelayMs = 3_000;
@@ -68,7 +78,7 @@ public final class DuelCore {
         public int maxReconnectTries = 3;
     }
 
-    private enum State { IDLE, OUTGOING, QUEUEING }
+    private enum State { IDLE, OUTGOING, QUEUEING, PLAYING }
     private enum Phase { QUEUE, VERIFY }
     private enum Reconnect { NONE, DISCONNECT_NEXT_TICK, WAITING, CONNECTING }
 
@@ -87,6 +97,9 @@ public final class DuelCore {
     private String opponent;
     private long lastHeard;
     private long nextHeartbeat;
+    private String mode;
+    private boolean repeat;
+    private int round;
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
@@ -101,6 +114,9 @@ public final class DuelCore {
     private int lastTickSent = -1;
     private int lastCountdownSec = -1;
     private long lastCountdownAt;
+    private long landedAt;
+    private String landedServer;
+    private boolean seenReported;
     private final List<long[]> taskTimes = new ArrayList<>();
     private final List<Runnable> tasks = new ArrayList<>();
 
@@ -113,6 +129,8 @@ public final class DuelCore {
     private long refDeadline;
     private Runnable refDeadlineAction;
     private long rttMs = -1;
+    private int roundFirstAttempt = 1;
+    private boolean nextRoundScheduled;
     private int pingsLeft;
     private long nextPingAt;
 
@@ -131,6 +149,8 @@ public final class DuelCore {
     /** Incoming invites: id -> challenger name. */
     private final Map<String, String> invites = new LinkedHashMap<>();
     private final Map<String, Long> inviteTimes = new HashMap<>();
+    private final Map<String, String> inviteModes = new HashMap<>();
+    private final Map<String, Boolean> inviteRepeat = new HashMap<>();
 
     public DuelCore(String myName, Platform platform, Transport transport, Settings settings) {
         this.me = myName;
@@ -153,6 +173,8 @@ public final class DuelCore {
         if (state != State.IDLE) endLocal("You switched accounts, so the duel was cancelled.", true);
         invites.clear();
         inviteTimes.clear();
+        inviteModes.clear();
+        inviteRepeat.clear();
         probeTarget = null;
         me = newName;
         meKey = newName.toLowerCase();
@@ -233,7 +255,14 @@ public final class DuelCore {
             }
         }
 
-        if (state == State.QUEUEING) {
+        // Opponent visible in our game = definitely the right match.
+        if (state == State.QUEUEING && inServer && !seenReported && now - landedAt >= s.presenceDelayMs
+                && p.opponentPresent(opponent)) {
+            reportSeen();
+            if (state == State.IDLE) return;
+        }
+
+        if (state == State.QUEUEING || state == State.PLAYING) {
             if (now - lastHeard > s.peerTimeoutMs) {
                 endLocal("Lost contact with " + opponent + ". Duel cancelled.", true);
                 return;
@@ -245,10 +274,13 @@ public final class DuelCore {
             if (host) {
                 if (pingsLeft > 0 && now >= nextPingAt) {
                     pingsLeft--;
-                    nextPingAt = now + 1_000;
+                    nextPingAt = now + (pingsLeft > 0 ? 1_000 : 0);
+                    send(Msg.of("ping").put("ts", now));
+                } else if (now >= nextPingAt) {
+                    nextPingAt = now + 10_000; // keep measuring: relay delay changes
                     send(Msg.of("ping").put("ts", now));
                 }
-                if (refDeadlineAction != null && now >= refDeadline) {
+                if (refDeadlineAction != null && now >= refDeadline && state != State.IDLE) {
                     Runnable r = refDeadlineAction;
                     refDeadlineAction = null;
                     r.run();
@@ -298,9 +330,17 @@ public final class DuelCore {
                     return;
                 }
                 if (!invites.containsKey(id)) {
+                    String md = m.str("mode").toLowerCase();
+                    if (!s.modes.containsKey(md)) {
+                        sendTo(from, Msg.of("ended").put("id", id).put("reason",
+                                me + " doesn't have the '" + md + "' mode set up in their DuelSync config."));
+                        return;
+                    }
                     invites.put(id, from);
                     inviteTimes.put(id, now);
-                    p.invite(id, from);
+                    inviteModes.put(id, md);
+                    inviteRepeat.put(id, "1".equals(m.str("repeat")));
+                    p.invite(id, from, md, "1".equals(m.str("repeat")));
                 }
                 sendTo(from, Msg.of("delivered").put("id", id));
                 return;
@@ -325,6 +365,8 @@ public final class DuelCore {
                     pingsLeft = 3;
                     nextPingAt = now;
                     rttMs = -1;
+                    round = 1;
+                    roundFirstAttempt = 1;
                     startAttempt(1, 0, "");
                 } else if (!fromOpponent) {
                     // Accepted a challenge we no longer have.
@@ -365,6 +407,7 @@ public final class DuelCore {
             // ---- host -> player
             case "queue":
                 if (fromOpponent && !host) {
+                    round = m.integer("round", round);
                     onQueue(m.integer("attempt", 1), m.integer("max", s.maxAttempts), m.lng("delay", 0), m.str("reason"));
                 }
                 return;
@@ -373,6 +416,14 @@ public final class DuelCore {
                 return;
             case "matched":
                 if (fromOpponent && !host) onMatched(m.str("server"));
+                return;
+
+            // ---- either -> host
+            case "seen":
+                if (fromOpponent && host) refSeen();
+                return;
+            case "game_over":
+                if (fromOpponent && host) refGameOver();
                 return;
 
             // ---- player -> host
@@ -398,7 +449,16 @@ public final class DuelCore {
     // =====================================================================================
 
     public void challenge(String target) {
+        challenge(target, s.defaultMode, false);
+    }
+
+    public void challenge(String target, String duelMode, boolean repeatMode) {
         if (!checkConnected()) return;
+        duelMode = duelMode == null ? s.defaultMode : duelMode.toLowerCase();
+        if (!s.modes.containsKey(duelMode)) {
+            p.error("Unknown mode '" + duelMode + "'. Modes: " + String.join(", ", s.modes.keySet()));
+            return;
+        }
         if (state != State.IDLE) {
             p.error("You already have a duel in progress. Use /ds cancel first.");
             return;
@@ -416,11 +476,13 @@ public final class DuelCore {
         host = true;
         duelId = newId();
         opponent = target;
+        mode = duelMode;
+        repeat = repeatMode;
         delivered = false;
         deliveryDeadline = now + s.deliveryTimeoutMs;
         inviteDeadline = now + s.inviteTimeoutMs;
-        send(Msg.of("challenge"));
-        p.note("Sending challenge to " + target + "...");
+        send(Msg.of("challenge").put("mode", duelMode).put("repeat", repeatMode ? "1" : "0"));
+        p.note("Sending " + duelMode + (repeatMode ? " (repeat)" : "") + " challenge to " + target + "...");
     }
 
     public void accept(String idOrName) {
@@ -433,9 +495,14 @@ public final class DuelCore {
         }
         String from = invites.remove(id);
         inviteTimes.remove(id);
+        String md = inviteModes.remove(id);
+        Boolean rp = inviteRepeat.remove(id);
         long now = now();
         state = State.QUEUEING;
         host = false;
+        mode = md == null ? s.defaultMode : md;
+        repeat = rp != null && rp;
+        round = 1;
         duelId = id;
         opponent = from;
         attempt = 0;
@@ -473,7 +540,7 @@ public final class DuelCore {
             return;
         }
         send(Msg.of("cancel"));
-        endLocal("Duel cancelled.", false);
+        endLocal(repeat && round > 1 ? "Stopped after " + round + " rounds." : "Duel cancelled.", false);
     }
 
     public List<String> status() {
@@ -482,9 +549,11 @@ public final class DuelCore {
         switch (state) {
             case IDLE: out.add("No duel in progress."); break;
             case OUTGOING: out.add("Waiting for " + opponent + " to accept."); break;
-            case QUEUEING: out.add("Queueing with " + opponent + " (attempt " + attempt + ")"
+            case QUEUEING: out.add("Queueing " + mode + " with " + opponent + " (attempt " + attempt + ")"
                     + (host && rttMs >= 0 ? ", relay delay " + rttMs / 2 + "ms" : "") + "."); break;
+            case PLAYING: out.add("Playing " + mode + " against " + opponent + " (round " + round + ")."); break;
         }
+        if (repeat && state != State.IDLE) out.add("Repeat is on. /ds cancel to stop.");
         if (!invites.isEmpty()) out.add("Invites from: " + String.join(", ", invites.values()));
         return out;
     }
@@ -499,12 +568,23 @@ public final class DuelCore {
 
     /** Every chat / action bar / title line, with formatting codes already removed. */
     public void onGameText(String text) {
-        if (state != State.QUEUEING || text == null) return;
+        if (text == null) return;
         text = text.trim();
+
+        if (state == State.PLAYING) {
+            if (inServer && s.gameEndPattern != null && !isPlayerChat(text) && s.gameEndPattern.matcher(text).find()) {
+                inServer = false;
+                p.note("Game over." + (repeat ? " Next round in a few seconds... (/ds cancel to stop)" : ""));
+                if (host) refGameOver();
+                else send(Msg.of("game_over"));
+            }
+            return;
+        }
+        if (state != State.QUEUEING) return;
 
         // Only while dodging a wrong match: the server refused to let us leave that fast.
         if (awaitingReport && dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
-                && !text.contains(": ") && s.rateLimitPattern.matcher(text).find()) {
+                && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
             p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
             dodging = false;
             awaitingReport = false;
@@ -520,6 +600,9 @@ public final class DuelCore {
                 String server = m.group(1);
                 awaitingReport = false;
                 inServer = true;
+                landedAt = now();
+                landedServer = server;
+                seenReported = false;
                 p.log("Landed on " + server + " (attempt " + attempt + ")");
                 if (host) refReport(meKey, attempt, server);
                 else send(Msg.of("report").put("attempt", attempt).put("server", server));
@@ -549,6 +632,12 @@ public final class DuelCore {
 
         int leaveAt = s.leaveAtSeconds;
         if (leaveAt >= 0 && sec <= leaveAt) {
+            if (p.opponentPresent(opponent)) {
+                // They're in this game with us: never dodge.
+                pendingLeave = false;
+                if (!seenReported) reportSeen();
+                return;
+            }
             if (pendingLeave) {
                 leaveNow();
             } else {
@@ -569,6 +658,12 @@ public final class DuelCore {
 
     private void onQueue(int n, int max, long delay, String reason) {
         if (n <= attempt) return; // we already left on our own and moved to this attempt
+        boolean newRound = state == State.PLAYING;
+        if (newRound) {
+            state = State.QUEUEING;
+            inServer = false; // the game is over; just queue
+            p.info("Round " + round + " vs " + opponent + ": queueing together...");
+        }
         attempt = n;
         awaitingReport = false;
         lastTickSent = -1;
@@ -586,8 +681,8 @@ public final class DuelCore {
                 });
             }
         } else {
-            if (n == 1) p.info("Duel with " + opponent + " started! Queueing together...");
-            else p.note(reason + " Requeueing (attempt " + n + "/" + max + ")...");
+            if (n == 1) p.info("Duel with " + opponent + " (" + mode + (repeat ? ", repeat" : "") + ") started! Queueing together...");
+            else if (!newRound) p.note(reason + " Requeueing...");
             schedule(delay, () -> {
                 if (att == attempt && state == State.QUEUEING) queueNow();
             });
@@ -596,7 +691,20 @@ public final class DuelCore {
 
     private void leaveNow() {
         pendingLeave = false;
+        if (inServer && p.opponentPresent(opponent)) {
+            // Turns out they ARE in this game with us: stay.
+            if (!seenReported) reportSeen();
+            return;
+        }
         queueNow(true);
+    }
+
+    /** We can see the opponent in our game. */
+    private void reportSeen() {
+        seenReported = true;
+        p.log("Opponent " + opponent + " found in our game");
+        if (host) refSeen();
+        else send(Msg.of("seen").put("attempt", attempt).put("server", landedServer == null ? "" : landedServer));
     }
 
     private void queueNow() {
@@ -613,16 +721,28 @@ public final class DuelCore {
         }
         awaitingReport = true;
         dodging = dodge;
-        if (!p.runQueueCommand()) {
+        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
             p.error("You need to be on the server to queue.");
             cancel();
         }
     }
 
     private void onMatched(String server) {
+        if (state != State.QUEUEING) return;
         String opp = opponent;
-        resetDuel();
-        p.matched(opp, server);
+        if (repeat) {
+            state = State.PLAYING;
+            pendingLeave = false;
+            awaitingReport = false;
+            clearTasks();
+            refDeadlineAction = null;
+            nextRoundScheduled = false;
+            inServer = true;
+            p.matched(opp, server + " (round " + round + ")");
+        } else {
+            resetDuel();
+            p.matched(opp, server);
+        }
     }
 
     private void schedule(long delayMs, Runnable r) {
@@ -640,20 +760,22 @@ public final class DuelCore {
     // =====================================================================================
 
     private void startAttempt(int n, long delay, String reason) {
+        if (state == State.IDLE) return;
         refAttempt = n;
         phase = Phase.QUEUE;
         refServer = null;
         reports.clear();
         ticks.clear();
         setDeadline(s.attemptTimeoutMs + delay, () -> nextAttempt("Nobody got into a match."));
-        send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", delay).put("reason", reason));
+        send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", delay).put("reason", reason)
+                .put("round", round));
         onQueue(n, s.maxAttempts, delay, reason);
     }
 
     private void nextAttempt(String reason) {
         if (state != State.QUEUEING || !host) return;
         p.log("Attempt " + refAttempt + " failed: " + reason);
-        if (refAttempt >= s.maxAttempts) {
+        if (refAttempt - roundFirstAttempt + 1 >= s.maxAttempts) {
             endLocal("Couldn't get into the same match after " + s.maxAttempts + " tries.", true);
             return;
         }
@@ -703,6 +825,31 @@ public final class DuelCore {
             if (gap <= s.syncToleranceMs) refMatched();
             else nextAttempt("Same server but a different match (countdowns out of sync).");
         }
+    }
+
+    /** Either player saw the other in their game: that's the match. Any attempt counts. */
+    private void refSeen() {
+        if (state != State.QUEUEING) return;
+        if (refServer == null) {
+            String r = reports.get(meKey);
+            if (r == null) r = reports.get(opponent.toLowerCase());
+            refServer = r != null ? r : (landedServer != null ? landedServer : "?");
+        }
+        p.log("Opponent seen in game -> matched");
+        refMatched();
+    }
+
+    /** The game ended (either player noticed). In repeat mode, start the next round. */
+    private void refGameOver() {
+        if (state != State.PLAYING || !repeat || nextRoundScheduled) return;
+        nextRoundScheduled = true;
+        inServer = false;
+        setDeadline(s.repeatDelayMs, () -> {
+            if (state != State.PLAYING) return;
+            round++;
+            roundFirstAttempt = refAttempt + 1;
+            startAttempt(refAttempt + 1, 0, "");
+        });
     }
 
     private void refLeft(int att) {
@@ -815,6 +962,13 @@ public final class DuelCore {
         pingsLeft = 0;
         queueAfterRejoin = false;
         dodging = false;
+        mode = null;
+        repeat = false;
+        round = 0;
+        seenReported = false;
+        landedServer = null;
+        nextRoundScheduled = false;
+        roundFirstAttempt = 1;
         clearTasks();
     }
 
@@ -860,6 +1014,13 @@ public final class DuelCore {
         StringBuilder sb = new StringBuilder();
         for (byte x : b) sb.append(String.format("%02x", x));
         return sb.toString();
+    }
+
+    private static final Pattern PLAYER_CHAT = Pattern.compile("^(?:\\[[^\\]]{1,20}\\] ?){0,3}[A-Za-z0-9_]{1,16}: ");
+
+    /** "[MVP+] Name: hello" style lines typed by players. */
+    static boolean isPlayerChat(String text) {
+        return PLAYER_CHAT.matcher(text).find();
     }
 
     private static long now() {

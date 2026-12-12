@@ -17,14 +17,16 @@ public class DuelConfig {
     public static final String DEFAULT_CHANNEL = "duelsync-96b8ee017aae";
 
     public static final String DEFAULT_RATE_LIMIT =
-            "(?i)(slow down|too (fast|quickly|many)|don'?t spam|do not spam|please wait|wait (a|before)|cool ?down|rate ?limit)";
+            "(?i)(woah there, slow down|slow down|don'?t spam the command|too (fast|quickly|many))";
+    public static final String DEFAULT_MODES = "op=/play duels_op_duel, boxing=/play duels_boxing_duel";
+    // End-of-game stats line, or the "<name> won the duel!" title (same as Duck Dueller uses).
+    public static final String DEFAULT_GAME_END = "(Accuracy|won the duel!)";
 
     public static final String DEFAULT_RELAYS = "broker.emqx.io:1883,broker.hivemq.com:1883";
 
     /** host:port entries. The mod connects to all of them and sends through all of them. */
     public final java.util.List<String> relays = new java.util.ArrayList<>();
     public final String channel;
-    public final String queueCommand;
     public final boolean sounds;
     public final DuelCore.Settings core = new DuelCore.Settings();
 
@@ -57,8 +59,28 @@ public class DuelConfig {
         }
         channel = ch;
 
-        queueCommand = c.getString("queueCommand", "duels", "/play duels_op_duel",
-                "Command used to queue (and requeue) for the duel.");
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("queueCommand"); // replaced by "modes"
+        String modeList = c.getString("modes", "duels", DEFAULT_MODES,
+                "Duel modes: name=command, comma separated. Use the name in /ds challenge <player> <mode>. "
+                        + "Both players need the mode.");
+        for (String entry : modeList.split(",")) {
+            int eq = entry.indexOf('=');
+            if (eq <= 0) continue;
+            String name = entry.substring(0, eq).trim().toLowerCase();
+            String cmd = entry.substring(eq + 1).trim();
+            if (name.matches("[a-z0-9_]+") && cmd.startsWith("/")) core.modes.put(name, cmd);
+        }
+        if (core.modes.isEmpty()) {
+            core.modes.put("op", "/play duels_op_duel");
+            core.modes.put("boxing", "/play duels_boxing_duel");
+        }
+        String def = c.getString("defaultMode", "duels", "op",
+                "Mode used when /ds challenge doesn't name one.").toLowerCase();
+        core.defaultMode = core.modes.containsKey(def) ? def : core.modes.keySet().iterator().next();
+        core.gameEndPattern = compile(c.getString("gameEndPattern", "duels", DEFAULT_GAME_END,
+                "Regex for the game being over (used by repeat mode)."), DEFAULT_GAME_END);
+        core.repeatDelayMs = 1000L * c.getInt("repeatDelaySeconds", "duels", 3, 0, 60,
+                "Repeat mode: seconds after a game ends before queueing the next round.");
         core.sendingPattern = compile(c.getString("sendingPattern", "duels", DEFAULT_SENDING,
                 "Regex for the 'Sending you to <server>!' message. Group 1 must be the server name."), DEFAULT_SENDING);
         core.countdownPattern = compile(c.getString("countdownPattern", "duels", DEFAULT_COUNTDOWN,
@@ -76,8 +98,10 @@ public class DuelConfig {
                 "Seconds to wait after rejoining before queueing again.");
         core.maxAttempts = c.getInt("maxAttempts", "duels", 15, 1, 100,
                 "Give up after this many requeues.");
-        core.syncToleranceMs = c.getInt("syncToleranceMs", "duels", 500, 50, 3000,
-                "Max gap (ms) between both players seeing the same countdown number to count as the same match.");
+        core.syncToleranceMs = c.getInt("syncToleranceMs2", "duels", 800, 50, 3000,
+                "Backup check only (the main check is seeing the opponent in your game): max gap (ms) between both "
+                        + "players seeing the same countdown number to count as the same match.");
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("syncToleranceMs");
 
         sounds = c.getBoolean("sounds", "general", true,
                 "Play a sound for challenges and matches.");

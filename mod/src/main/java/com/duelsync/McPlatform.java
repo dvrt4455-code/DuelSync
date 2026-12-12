@@ -8,6 +8,9 @@ import net.minecraft.client.gui.GuiMultiplayer;
 import net.minecraft.client.multiplayer.GuiConnecting;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.scoreboard.ScorePlayerTeam;
+import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.event.ClickEvent;
 import net.minecraft.event.HoverEvent;
 import net.minecraft.util.ChatComponentText;
@@ -22,10 +25,31 @@ public class McPlatform implements DuelCore.Platform {
     private static ServerData lastServer;
 
     @Override
-    public boolean runQueueCommand() {
-        if (mc.thePlayer == null) return false;
-        mc.thePlayer.sendChatMessage(DuelSync.config.queueCommand);
+    public boolean runQueueCommand(String command) {
+        if (mc.thePlayer == null || command == null) return false;
+        mc.thePlayer.sendChatMessage(command);
         return true;
+    }
+
+    /**
+     * Players in our game are loaded in our world and/or listed in a scoreboard team
+     * (pre-game duels put both players in a hidden team, which is what Duck Dueller reads too).
+     */
+    @Override
+    public boolean opponentPresent(String name) {
+        if (mc.theWorld == null || mc.thePlayer == null || name == null) return false;
+        for (EntityPlayer player : mc.theWorld.playerEntities) {
+            if (player != mc.thePlayer && name.equalsIgnoreCase(player.getName())) return true;
+        }
+        Scoreboard board = mc.theWorld.getScoreboard();
+        if (board != null) {
+            for (ScorePlayerTeam team : board.getTeams()) {
+                for (String member : team.getMembershipCollection()) {
+                    if (name.equalsIgnoreCase(member)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -44,12 +68,14 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
-    public void invite(String id, String from) {
+    public void invite(String id, String from, String mode, boolean repeat) {
         String line = EnumChatFormatting.GOLD + "" + EnumChatFormatting.STRIKETHROUGH + "-----------------------------------------------------";
         chat(new ChatComponentText(line));
         chat(new ChatComponentText("  ")
                 .appendSibling(colored(from, EnumChatFormatting.AQUA))
-                .appendSibling(colored(" challenged you to a duel!", EnumChatFormatting.YELLOW)));
+                .appendSibling(colored(" challenged you to a ", EnumChatFormatting.YELLOW))
+                .appendSibling(colored(mode, EnumChatFormatting.GOLD))
+                .appendSibling(colored(" duel" + (repeat ? " (repeat mode)" : "") + "!", EnumChatFormatting.YELLOW)));
         chat(new ChatComponentText("  ")
                 .appendSibling(button("[ACCEPT]", EnumChatFormatting.GREEN, "/ds accept " + id, "Click to accept the duel"))
                 .appendSibling(new ChatComponentText("   "))
@@ -59,7 +85,7 @@ public class McPlatform implements DuelCore.Platform {
         if (mc.ingameGUI != null) {
             mc.ingameGUI.displayTitle(null, null, 5, 60, 15);
             mc.ingameGUI.displayTitle(null, EnumChatFormatting.YELLOW + "Click [ACCEPT] in chat", -1, -1, -1);
-            mc.ingameGUI.displayTitle(EnumChatFormatting.AQUA + from + EnumChatFormatting.GOLD + " wants to duel!", null, -1, -1, -1);
+            mc.ingameGUI.displayTitle(EnumChatFormatting.AQUA + from + EnumChatFormatting.GOLD + " wants to " + mode + " duel!", null, -1, -1, -1);
         }
         sound("random.orb");
     }

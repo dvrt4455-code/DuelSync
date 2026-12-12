@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Client-side command: /duelsync (alias /ds). */
 public class DuelSyncCommand extends CommandBase {
-    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "status", "ping");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping");
 
     @Override
     public String getCommandName() {
@@ -30,7 +30,7 @@ public class DuelSyncCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/ds <challenge <player> | accept [player] | decline [player] | cancel | status>";
+        return "/ds <challenge <player> [mode] [repeat] | accept [player] | decline [player] | cancel | status | ping <player>>";
     }
 
     @Override
@@ -55,13 +55,21 @@ public class DuelSyncCommand extends CommandBase {
         String arg = args.length > 1 ? args[1] : null;
         switch (sub) {
             case "challenge":
-            case "c":
+            case "c": {
                 if (arg == null) {
-                    out.error("Usage: /ds challenge <player>");
-                } else {
-                    m.challenge(arg);
+                    out.error("Usage: /ds challenge <player> [" + String.join("|", DuelSync.config.core.modes.keySet()) + "] [repeat]");
+                    break;
                 }
+                String mode = DuelSync.config.core.defaultMode;
+                boolean repeat = false;
+                for (int i = 2; i < args.length; i++) {
+                    String a = args[i].toLowerCase();
+                    if (a.equals("repeat") || a.equals("r")) repeat = true;
+                    else mode = a;
+                }
+                m.challenge(arg, mode, repeat);
                 break;
+            }
             case "accept":
             case "a":
                 m.accept(arg);
@@ -71,6 +79,7 @@ public class DuelSyncCommand extends CommandBase {
                 m.decline(arg);
                 break;
             case "cancel":
+            case "stop":
                 m.cancel();
                 break;
             case "status":
@@ -88,10 +97,11 @@ public class DuelSyncCommand extends CommandBase {
     }
 
     private void help(McPlatform m) {
-        m.info("/ds challenge <player> - challenge a player who has DuelSync");
+        m.info("/ds challenge <player> [" + String.join("|", DuelSync.config.core.modes.keySet())
+                + "] [repeat] - challenge a player (repeat = keep playing rounds)");
         m.info("/ds accept [player] - accept an invite (latest if no name)");
         m.info("/ds decline [player] - decline an invite");
-        m.info("/ds cancel - cancel your current duel");
+        m.info("/ds cancel (or stop) - cancel your duel / stop repeat mode");
         m.info("/ds status - relay connection and duel status");
         m.info("/ds ping <player> - check that a player's DuelSync can be reached");
     }
@@ -110,6 +120,11 @@ public class DuelSyncCommand extends CommandBase {
                 }
             }
             return getListOfStringsMatchingLastWord(args, names);
+        }
+        if (args.length >= 3 && (args[0].equalsIgnoreCase("challenge") || args[0].equalsIgnoreCase("c"))) {
+            List<String> opts = new ArrayList<>(DuelSync.config.core.modes.keySet());
+            opts.add("repeat");
+            return getListOfStringsMatchingLastWord(args, opts);
         }
         return null;
     }
