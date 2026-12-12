@@ -160,6 +160,8 @@ public final class DuelCore {
     private boolean worldReady;
     /** When the game will start (wall clock), from the countdown; -1 = unknown. */
     private long countdownZeroAt = -1;
+    /** When the previous countdown line arrived (to spot lines that were held back and arrive bunched). */
+    private long prevTickArrival = -1;
     private boolean pendingLeave;
     private boolean pendingToLobby;
     private int lastTickSent = -1;
@@ -189,6 +191,8 @@ public final class DuelCore {
         long landedAt;
         long countdownAt = -1;
         final Map<Integer, Long> ticks = new HashMap<>();
+        /** Only countdown lines that arrived at the normal pace (usable for timing comparisons). */
+        final Map<Integer, Long> liveTicks = new HashMap<>();
         String map;
         boolean seen;
         int commandedSeq = -1;
@@ -203,6 +207,7 @@ public final class DuelCore {
             server = null;
             countdownAt = -1;
             ticks.clear();
+            liveTicks.clear();
             map = null;
             seen = false;
             commandedSeq = -1;
@@ -557,7 +562,7 @@ public final class DuelCore {
                 if (fromOpponent && host) {
                     // remove the relay delay, and how long their game sat on the line before reading it
                     long seenAt = now - (rttMs > 0 ? rttMs / 2 : 0) - Math.max(0, m.lng("late", 0));
-                    refTick(fromKey, m.integer("seq", -1), m.integer("sec", -1), seenAt);
+                    refTick(fromKey, m.integer("seq", -1), m.integer("sec", -1), seenAt, m.integer("live", 0) == 1);
                 }
                 return;
             case "map":
@@ -769,10 +774,15 @@ public final class DuelCore {
         if (countdownZeroAt < 0 || zero < countdownZeroAt) countdownZeroAt = zero;
 
         if (sec != lastTickSent) {
+            // A line that arrives right after the previous one was held back by the server (e.g. while
+            // our world loaded): its timing says nothing about when the countdown really started.
+            boolean live = prevTickArrival >= 0 && seenAt - prevTickArrival >= 400;
+            prevTickArrival = seenAt;
             if (lastTickSent < 0) dbg("Countdown seen: " + sec + (now - seenAt > 200 ? " (game was busy for " + (now - seenAt) + "ms)" : ""));
+            else if (!live) dbg("Countdown " + sec + " arrived bunched with the previous one (held back while loading?) - not used for timing");
             lastTickSent = sec;
-            if (host) refTick(meKey, seq, sec, seenAt);
-            else send(Msg.of("tick").put("seq", seq).put("sec", sec).put("late", now - seenAt));
+            if (host) refTick(meKey, seq, sec, seenAt, live);
+            else send(Msg.of("tick").put("seq", seq).put("sec", sec).put("late", now - seenAt).put("live", live ? 1 : 0));
             if (state != State.ACTIVE || spot != Spot.IN_GAME) return; // decided by that tick
         }
 
@@ -839,6 +849,7 @@ public final class DuelCore {
         landedServer = server;
         worldReady = false;
         countdownZeroAt = -1;
+        prevTickArrival = -1;
         hubPending = false;
         seenReported = false;
         mapReported = false;
@@ -1206,7 +1217,8 @@ public final class DuelCore {
             why = "Different maps (" + x.map + " / " + y.map + ").";
         } else if (!y.landed && now - x.countdownAt > s.landGraceMs) {
             why = "The countdown started without " + yName + ": wrong match.";
-        } else if (y.landed && y.countdownAt < 0 && now - x.countdownAt > s.landGraceMs) {
+        } else if (y.landed && y.countdownAt < 0 && now - x.countdownAt > s.landGraceMs
+                && y.readyAt >= 0 && now - y.readyAt > 1_500) {
             why = yName + " is in a different game on the same server: wrong match.";
         } else if (y.landed && y.countdownAt >= 0) {
             Long gap = commonTickGap(x, y);
@@ -1234,8 +1246,8 @@ public final class DuelCore {
 
     private Long commonTickGap(Rec a, Rec b) {
         Long best = null;
-        for (Map.Entry<Integer, Long> e : a.ticks.entrySet()) {
-            Long other = b.ticks.get(e.getKey());
+        for (Map.Entry<Integer, Long> e : a.liveTicks.entrySet()) {
+            Long other = b.liveTicks.get(e.getKey());
             if (other == null) continue;
             long gap = Math.abs(e.getValue() - other);
             if (best == null || gap < best) best = gap;
@@ -1269,11 +1281,12 @@ public final class DuelCore {
         if (r.countdownAt >= 0 && r.countdownAt < r.landedAt) r.landedAt = r.countdownAt;
     }
 
-    private void refTick(String key, int seqNo, int sec, long seenAt) {
+    private void refTick(String key, int seqNo, int sec, long seenAt, boolean live) {
         Rec r = recFor(key, seqNo);
         if (r == null || sec < 0) return;
         r.standby = false;
         r.ticks.putIfAbsent(sec, seenAt);
+        if (live) r.liveTicks.putIfAbsent(sec, seenAt);
         if (r.countdownAt < 0) r.countdownAt = seenAt;
         evaluate(now());
     }
