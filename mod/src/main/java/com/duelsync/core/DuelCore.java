@@ -104,6 +104,8 @@ public final class DuelCore {
         public int leaveAtSeconds = 1;
         /** Send the leave a little earlier than that, for the trip to the server. */
         public long leaveSafetyMs = 250;
+        /** Host says "probably the same game" but nothing seen yet (e.g. one side still loading): wait until this close to the start. */
+        public long lastChanceMs = 400;
         public long leaveFallbackMs = 10_000;
         /** Give up after this many dodges in one round (0 = never give up). */
         public int maxAttempts = 0;
@@ -898,13 +900,20 @@ public final class DuelCore {
         boolean toLobby = pendingLeave ? pendingToLobby : (followerWaits() && !host);
         // Going to the hub may need a second /hub ("Are you sure?"), so do it a second earlier.
         long at = countdownZeroAt - (s.leaveAtSeconds + (toLobby ? 1 : 0)) * 1000L - s.leaveSafetyMs;
+        boolean lastChance = !pendingLeave && holdSeq == seq;
+        if (lastChance) {
+            // Host thinks it's probably our game, but we haven't seen the move yet (the partner may still be
+            // loading in). Wait until the last moment; any sign of the move cancels the dodge.
+            toLobby = false; // /play leaves at once; /hub might need a second try
+            at = countdownZeroAt - s.lastChanceMs;
+        }
         if (armedSeq != seq || armedAt != at || armedToLobby != toLobby) {
             armedSeq = seq;
             armedAt = at;
             armedToLobby = toLobby;
             String cmd = toLobby ? s.hubCommand : s.modes.getOrDefault(mode, s.modes.get(s.defaultMode));
             dbg("Leave timer armed: " + cmd + " in " + (at - now) + "ms (game starts in " + (countdownZeroAt - now) + "ms)"
-                    + (pendingLeave ? " [told to dodge]" : " [not confirmed yet]"));
+                    + (pendingLeave ? " [told to dodge]" : lastChance ? " [last chance: host says probably our game]" : " [not confirmed yet]"));
             if (toLobby) hubPending = true;
             p.armLeave(seq, at, cmd, toLobby);
         }
@@ -1227,7 +1236,8 @@ public final class DuelCore {
         }
 
         // --- probably the same game (same server + map, countdowns started together): hold, don't dodge
-        boolean mapsOk = mine.map != null && theirs.map != null && mine.map.equalsIgnoreCase(theirs.map);
+        // A map that hasn't arrived yet (slow loader) doesn't block a hold; only two different known maps do.
+        boolean mapsOk = mine.map == null || theirs.map == null || mine.map.equalsIgnoreCase(theirs.map);
         if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mapsOk && !mine.held
                 && mine.countdownAt >= 0 && theirs.countdownAt >= 0) {
             // Countdown timing only counts against a hold when both sides have live (not held-back) numbers.
