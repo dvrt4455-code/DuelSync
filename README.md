@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.10.2.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.10.3.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 

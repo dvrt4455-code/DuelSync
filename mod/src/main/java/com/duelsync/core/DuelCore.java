@@ -54,6 +54,8 @@ public final class DuelCore {
         void setSignal(String code);
         /** Has some other player in our world done the handshake move with this code since this time? */
         boolean sawSignal(String code, long sinceMillis);
+        /** Has any other player in our world done a quick shift tap or arm swing since this time? */
+        boolean sawActivity(long sinceMillis);
         /** The map name shown in our game (scoreboard sidebar), or null if not known. */
         String currentMap();
         /**
@@ -772,6 +774,15 @@ public final class DuelCore {
         }
 
         if (spot != Spot.IN_GAME) return;
+        Matcher sent = s.sendingPattern.matcher(text);
+        if (sent.find() && !isPlayerChat(text)) {
+            dbg("Sent to a new game (" + sent.group(1) + ") without queueing; tracking it as a new try");
+            seq++;
+            if (host) refQueued(meKey, seq, false);
+            else send(Msg.of("queued").put("seq", seq));
+            landed(sent.group(1));
+            return;
+        }
         Matcher m = s.countdownPattern.matcher(text);
         if (!m.find()) return;
         int sec;
@@ -821,11 +832,14 @@ public final class DuelCore {
     private void updateLeaveTimer(long now) {
         boolean inPlay = state == State.ACTIVE && spot == Spot.IN_GAME;
         boolean confirmed = inPlay && opponentConfirmed();
-        boolean want = inPlay && countdownZeroAt > 0 && !confirmed && (pendingLeave || holdSeq != seq);
+        // A "hold" (same server + map, countdowns together) only keeps us here if we've also seen some of the
+        // partner's move in this game: two different games can match on server, map and timing.
+        boolean held = holdSeq == seq && worldReady && p.sawActivity(Math.max(landedAt, worldReadyAt));
+        boolean want = inPlay && countdownZeroAt > 0 && !confirmed && (pendingLeave || !held);
         if (!want) {
             if (armedSeq >= 0) {
                 if (confirmed) dbg("Leave timer cancelled: " + opponent + " confirmed in this game");
-                else if (holdSeq == seq) dbg("Leave timer cancelled: host says hold");
+                else if (held) dbg("Leave timer cancelled: host says hold and someone here is doing the move");
                 p.disarmLeave();
                 armedSeq = -1;
             }
@@ -1021,7 +1035,7 @@ public final class DuelCore {
 
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
-        if (p.opponentPresent(opponent)) return true;
+        if (worldReady && spot == Spot.IN_GAME && p.opponentPresent(opponent)) return true;
         // Only bursts seen in THIS game: "Sending you to" arrives before the old world is gone.
         long since = Math.max(landedAt, worldReadyAt);
         return s.sneakSignal && opponentCode != null && spot == Spot.IN_GAME && p.sawSignal(opponentCode, since);

@@ -81,6 +81,8 @@ public final class Handshake {
         private long sneakSince, lastActivity, burstStart, burstLast;
         private int taps, swings;
         private final Deque<long[]> recent = new ArrayDeque<>(); // {taps, swings, span, endedAt}
+        /** When this player last did something move-like (a quick shift tap or an arm swing). */
+        public long lastActivityAt = Long.MIN_VALUE;
         /** For the debug log. */
         public int bursts;
         public String lastBurst = "";
@@ -108,9 +110,13 @@ public final class Handshake {
                     ruined = false;
                     burstStart = now;
                 }
+                if (swungNow) lastActivityAt = now;
                 if (sneakChanged) {
                     if (!sneak) {
-                        if (now - sneakSince <= MAX_TAP) taps++;
+                        if (now - sneakSince <= MAX_TAP) {
+                            taps++;
+                            lastActivityAt = now;
+                        }
                         else ruined = true; // held shift, not a tap
                     }
                     sneaking = sneak;

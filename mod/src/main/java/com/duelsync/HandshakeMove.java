@@ -45,6 +45,14 @@ public final class HandshakeMove {
         if (newCode == null) release();
     }
 
+    /** Did any other player in our world do a quick shift tap or arm swing since this time? */
+    public static boolean sawActivity(long since) {
+        for (Watch w : watched.values()) {
+            if (w.reader.lastActivityAt >= since) return true;
+        }
+        return false;
+    }
+
     /** Did any other player in our world do the move with this code since this time? */
     public static boolean saw(String wanted, long since) {
         for (Watch w : watched.values()) {
