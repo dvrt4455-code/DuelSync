@@ -36,6 +36,39 @@ public final class HandshakeMove {
 
     private HandshakeMove() {}
 
+    // ---- head-angle signal (see LookCode)
+    private static int[] look;
+    private static int lookPhase;
+    private static long lookSwitchAt;
+    private static final java.util.Random random = new java.util.Random();
+
+    /** Show this head-angle code (A, then B, switching at random 0.2-0.6s); null stops. */
+    public static void setLook(String newCode) {
+        int[] parsed = com.duelsync.core.LookCode.parse(newCode);
+        if (parsed == null ? look == null : look != null && java.util.Arrays.equals(parsed, look)) return;
+        DebugLog.write(parsed == null ? "Head-angle signal stopped" : "Head-angle signal started (code " + newCode + ")");
+        look = parsed;
+        lookPhase = random.nextInt(2);
+        lookSwitchAt = System.currentTimeMillis() + com.duelsync.core.LookCode.nextPhase(random);
+    }
+
+    /** Call at the start and end of every client tick: keeps our view on the current angle. */
+    public static void applyLook() {
+        if (look == null || mc.thePlayer == null) return;
+        long now = System.currentTimeMillis();
+        if (now >= lookSwitchAt) {
+            lookPhase ^= 1;
+            lookSwitchAt = now + com.duelsync.core.LookCode.nextPhase(random);
+        }
+        float yaw = com.duelsync.core.LookCode.degrees(look[lookPhase * 2]);
+        float pitch = com.duelsync.core.LookCode.degrees(look[lookPhase * 2 + 1]);
+        mc.thePlayer.rotationYaw = yaw;
+        mc.thePlayer.rotationPitch = pitch;
+        mc.thePlayer.prevRotationYaw = yaw;
+        mc.thePlayer.prevRotationPitch = pitch;
+        mc.thePlayer.rotationYawHead = yaw;
+    }
+
     /** Start (or keep) doing the move with this code; null stops and gives the keys back. */
     public static void set(String newCode) {
         if (newCode == null ? code == null : newCode.equals(code)) return;

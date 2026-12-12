@@ -15,7 +15,10 @@ public class ClientEvents {
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END) return;
+        if (event.phase == TickEvent.Phase.START) {
+            HandshakeMove.applyLook(); // before the game sends our position/angle this tick
+            return;
+        }
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = mc.theWorld != null && mc.thePlayer != null;
 
@@ -34,6 +37,7 @@ public class ClientEvents {
         wasInWorld = inWorld;
         DuelSync.core.tick();
         HandshakeMove.tick();
+        HandshakeMove.applyLook();
         if (inWorld) showRelayStatus();
     }
 

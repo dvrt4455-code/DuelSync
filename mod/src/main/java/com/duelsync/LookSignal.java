@@ -1,0 +1,39 @@
+package com.duelsync;
+
+import com.duelsync.core.LookCode;
+import net.minecraft.client.Minecraft;
+
+/** Matches other players' head angles (from packets, on the network thread) against the partner's code. */
+public final class LookSignal {
+    private static final LookCode.Watcher watcher = new LookCode.Watcher();
+
+    private LookSignal() {}
+
+    /** The partner's current code (client thread). Checks angles already seen, as the code may arrive late. */
+    public static void setPartner(String code) {
+        int found;
+        synchronized (watcher) {
+            found = watcher.setWanted(code, System.currentTimeMillis());
+        }
+        if (code != null) DebugLog.write("Partner's head-angle code: " + code);
+        if (found >= 0) DuelSync.core.onPartnerLook(found, System.currentTimeMillis());
+    }
+
+    /** New world (network thread). */
+    public static void clear() {
+        synchronized (watcher) {
+            watcher.clear();
+        }
+    }
+
+    /** A player's angle as sent by the server (network thread). */
+    public static void observe(int entityId, int yaw, int pitch, long at) {
+        boolean match;
+        synchronized (watcher) {
+            match = watcher.update(entityId, yaw, pitch, at);
+        }
+        if (match) {
+            Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onPartnerLook(entityId, at));
+        }
+    }
+}

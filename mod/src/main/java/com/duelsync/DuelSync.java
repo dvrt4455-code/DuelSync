@@ -15,7 +15,7 @@ import org.apache.logging.log4j.Logger;
 @Mod(modid = DuelSync.MODID, name = "DuelSync", version = DuelSync.VERSION, acceptedMinecraftVersions = "[1.8.9]")
 public class DuelSync {
     public static final String MODID = "duelsync";
-    public static final String VERSION = "2.11.2";
+    public static final String VERSION = "2.12.0";
     public static final Logger LOG = LogManager.getLogger("DuelSync");
 
     public static DuelConfig config;

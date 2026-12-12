@@ -110,6 +110,10 @@ public class DuelConfig {
         core.sneakSignal = c.getBoolean("handshakeMove", "duels", true,
                 "Confirm the opponent with a secret move before the match (works even when the server hides names): "
                         + "your character jumps, taps shift and swings its arm in a quick burst right after landing in a game.");
+        core.lookSignal = c.getBoolean("headAngleSignal", "duels", true,
+                "Confirm the opponent by where your character looks: right after landing in a game your view switches "
+                        + "between two exact random angles (new ones every game). The other mod reads them from the "
+                        + "server's packets the moment you appear, which is much faster than the move.");
         core.mapCheck = c.getBoolean("mapCheck", "duels", true,
                 "Compare map names from the scoreboard sidebar: different maps = different matches, so dodge.");
         mapPattern = compile(c.getString("mapPattern", "duels", DEFAULT_MAP,

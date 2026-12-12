@@ -6,6 +6,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.play.server.S01PacketJoinGame;
 import net.minecraft.network.play.server.S02PacketChat;
 import net.minecraft.network.play.server.S07PacketRespawn;
+import net.minecraft.network.play.server.S0CPacketSpawnPlayer;
+import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S45PacketTitle;
 
 
@@ -35,7 +37,18 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
             } else if (msg instanceof S01PacketJoinGame || msg instanceof S07PacketRespawn) {
                 // From here on, packets come from the new server: anything before was the old game.
                 DebugLog.write("New world from the server (" + msg.getClass().getSimpleName() + ")");
+                LookSignal.clear();
                 Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onServerWorldSwitch(arrivedAt));
+            } else if (msg instanceof S0CPacketSpawnPlayer) {
+                // fields in order: entity id, uuid, x, y, z, yaw, pitch, ...
+                int[] ints = valuesOf(msg, int.class, 1);
+                int[] bytes = valuesOf(msg, byte.class, 2);
+                if (ints != null && bytes != null) LookSignal.observe(ints[0], bytes[0] & 255, bytes[1], arrivedAt);
+            } else if (msg instanceof S14PacketEntity.S16PacketEntityLook || msg instanceof S14PacketEntity.S17PacketEntityLookMove) {
+                // fields in order: entity id, x, y, z, yaw, pitch (bytes), ...
+                int[] ints = valuesOf(msg, int.class, 1);
+                int[] bytes = valuesOf(msg, byte.class, 5);
+                if (ints != null && bytes != null) LookSignal.observe(ints[0], bytes[3] & 255, bytes[4], arrivedAt);
             }
             if (text != null) {
                 final String clean = ClientEvents.clean(text);
@@ -49,5 +62,32 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
             DuelSync.LOG.warn("Packet reader error: {}", t.toString());
         }
         super.channelRead(ctx, msg);
+    }
+
+    private static final java.util.Map<String, java.lang.reflect.Field[]> FIELDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The first n fields of this primitive type (class first, then parents), by declaration order. */
+    private static int[] valuesOf(Object obj, Class<?> type, int n) throws IllegalAccessException {
+        String key = obj.getClass().getName() + "/" + type.getName();
+        java.lang.reflect.Field[] fields = FIELDS.get(key);
+        if (fields == null) {
+            java.util.List<java.lang.reflect.Field> found = new java.util.ArrayList<>();
+            java.util.List<Class<?>> chain = new java.util.ArrayList<>();
+            for (Class<?> c = obj.getClass(); c != null && c != Object.class; c = c.getSuperclass()) chain.add(0, c);
+            for (Class<?> c : chain) {
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    if (f.getType() == type && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        found.add(f);
+                    }
+                }
+            }
+            fields = found.toArray(new java.lang.reflect.Field[0]);
+            FIELDS.put(key, fields);
+        }
+        if (fields.length < n) return null;
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) out[i] = ((Number) fields[i].get(obj)).intValue();
+        return out;
     }
 }

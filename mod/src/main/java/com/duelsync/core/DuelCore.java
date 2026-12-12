@@ -65,6 +65,10 @@ public final class DuelCore {
         void armLeave(int seq, long atMillis, String command, boolean toLobby);
         /** Cancel the leave timer (we're staying). */
         void disarmLeave();
+        /** Show the head-angle signal with this code (see {@link LookCode}); null = stop. */
+        default void setLook(String lookCode) {}
+        /** The partner's head-angle code, to look for in other players' angles; null = stop. */
+        default void setPartnerLook(String lookCode) {}
     }
 
     /** How messages reach other players. */
@@ -97,6 +101,8 @@ public final class DuelCore {
         public long repeatDelayMs = 3_000;
         public long presenceDelayMs = 1_500;
         public boolean sneakSignal = true;
+        /** Head-angle signal (see LookCode): faster than the move, read from packets. */
+        public boolean lookSignal = true;
         public boolean mapCheck = true;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
@@ -156,6 +162,9 @@ public final class DuelCore {
     private long nextHeartbeat;
     private String myCode;
     private String opponentCode;
+    private String myLook, opponentLook, lingerLook;
+    /** Saw the partner's head-angle signal in this game, for this try. */
+    private int lookSeenSeq = -1;
     /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
     private boolean switchMarkers;
     private boolean awaitingSwitch;
@@ -371,6 +380,10 @@ public final class DuelCore {
         if (signalWanted) p.setSignal(myCode);
         else if (s.sneakSignal && lingerCode != null && now < lingerUntil) p.setSignal(lingerCode); // let the partner confirm too
         else p.setSignal(null);
+        boolean lookWanted = s.lookSignal && myLook != null && state == State.ACTIVE && spot == Spot.IN_GAME;
+        if (lookWanted) p.setLook(myLook);
+        else if (s.lookSignal && lingerLook != null && now < lingerUntil) p.setLook(lingerLook);
+        else p.setLook(null);
 
         if (state == State.ACTIVE && spot == Spot.IN_GAME) {
             if (!seenReported && opponentConfirmed()) {
@@ -546,6 +559,10 @@ public final class DuelCore {
 
             case "code":
                 if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
+                if (fromOpponent && LookCode.parse(m.str("look")) != null && !m.str("look").equals(opponentLook)) {
+                    opponentLook = m.str("look");
+                    p.setPartnerLook(opponentLook);
+                }
                 return;
 
             // ---- host -> player
@@ -985,6 +1002,7 @@ public final class DuelCore {
         lastCountdownSec = -1;
         pendingLeave = false;
         awaitingSwitch = switchMarkers;
+        if (s.lookSignal) myLook = LookCode.random(random); // a new head-angle code for every game (sent below)
         dbg("Landed on " + server + " (#" + seq + ")");
         if (host) refReport(meKey, seq, server);
         else send(Msg.of("report").put("seq", seq).put("server", server));
@@ -1097,6 +1115,7 @@ public final class DuelCore {
         protectUntil = now + PROTECT_MS;
         lingerUntil = now + LINGER_MS;
         lingerCode = myCode;
+        lingerLook = myLook;
         String opp = opponent;
         if (repeat) {
             state = State.PLAYING;
@@ -1123,6 +1142,7 @@ public final class DuelCore {
         protectUntil = 0;
         lingerUntil = 0;
         lingerCode = null;
+        lingerLook = null;
         state = State.ACTIVE;
         lastHeard = now;
         nextHeartbeat = now + s.heartbeatMs;
@@ -1133,6 +1153,7 @@ public final class DuelCore {
 
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
+        if (lookSeenSeq == seq && spot == Spot.IN_GAME) return true;
         if (worldReady && spot == Spot.IN_GAME && p.opponentPresent(opponent)) return true;
         // Only bursts seen in THIS game: "Sending you to" arrives before the old world is gone.
         long since = Math.max(landedAt, worldReadyAt);
@@ -1166,7 +1187,8 @@ public final class DuelCore {
 
     private void shareCode() {
         if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
-        send(Msg.of("code").put("code", myCode));
+        if (myLook == null) myLook = LookCode.random(random);
+        send(Msg.of("code").put("code", myCode).put("look", myLook));
     }
 
     private boolean followerWaits() {
@@ -1535,6 +1557,15 @@ public final class DuelCore {
         }
     }
 
+    /** Another player in our world showed the partner's head-angle signal (packet reader). */
+    public void onPartnerLook(int entityId, long arrivedAt) {
+        if (!switchMarkers || state != State.ACTIVE || spot != Spot.IN_GAME || awaitingSwitch || lookSeenSeq == seq) return;
+        lookSeenSeq = seq;
+        dbg("Saw " + opponent + "'s head-angle signal (entity " + entityId + ", " + (arrivedAt - landedAt) + "ms after landing)");
+        if (!seenReported) reportSeen();
+        updateLeaveTimer(now());
+    }
+
     /** For the packet reader's log: are we in a duel game right now? */
     public boolean isInGame() {
         return state == State.ACTIVE && spot == Spot.IN_GAME;
@@ -1624,6 +1655,9 @@ public final class DuelCore {
         queueAfterRejoin = false;
         myCode = null;
         opponentCode = null;
+        opponentLook = null;
+        myLook = null;
+        p.setPartnerLook(null);
         holdSeq = -1;
         hubDodgeAt = -1;
         countdownZeroAt = -1;

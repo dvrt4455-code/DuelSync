@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.11.2.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.12.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -100,3 +100,6 @@ The handshake move is sent straight to the server (not through the keys), and ch
 
 - `mod/src/main/java/com/duelsync/core/`: duel logic and a tiny MQTT client, plain Java with no Minecraft code
 - `mod/src/main/java/com/duelsync/`: Minecraft glue (commands, chat/title hooks, config)
+
+### Head-angle signal (2.12)
+Right after landing in a game, your view switches between two exact angles (new random ones every game), holding each for a random 0.2-0.6s. Your partner's mod reads every player's angle from the server's packets, including the packet that makes you appear on their screen, so it recognises you within about half a second instead of watching the whole move. A player only counts if they show both angles. If the code arrives late over the relay, angles already seen are checked again. The jump/shift/swing move still runs as a backup. Turn it off with `headAngleSignal=false` in the config.

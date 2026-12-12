@@ -146,6 +146,16 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
+    public void setLook(String lookCode) {
+        HandshakeMove.setLook(lookCode);
+    }
+
+    @Override
+    public void setPartnerLook(String lookCode) {
+        LookSignal.setPartner(lookCode);
+    }
+
+    @Override
     public void disarmLeave() {
         LeaveTimer.disarm();
     }
