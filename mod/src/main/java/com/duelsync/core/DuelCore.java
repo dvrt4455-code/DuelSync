@@ -178,6 +178,8 @@ public final class DuelCore {
     private boolean mapReported;
     private boolean dodging;
     private boolean hubPending;
+    /** We sent /hub because /play got "slow down"; if /hub gets it too, fall back to reconnecting. */
+    private long hubDodgeAt = -1;
     /** The host says this game is very likely right (same server, map and countdown): don't self-dodge. */
     private int holdSeq = -1;
     private final List<long[]> taskTimes = new ArrayList<>();
@@ -761,6 +763,20 @@ public final class DuelCore {
         }
         if (state != State.ACTIVE) return;
 
+        // We tried leaving through the hub and the server said "slow down" to that too: disconnect instead.
+        if (hubDodgeAt >= 0 && now() - hubDodgeAt < 4_000 && state == State.ACTIVE && reconnect == Reconnect.NONE
+                && s.rateLimitPattern != null && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
+            hubDodgeAt = -1;
+            hubPending = false;
+            clearTasks(); // drop the scheduled requeue; we'll queue after reconnecting
+            p.note("The hub was refused too. Disconnecting and reconnecting instead...");
+            dbg("Slow down on " + s.hubCommand + " as well: falling back to reconnect");
+            queueAfterRejoin = true;
+            reconnectTries = 0;
+            reconnect = Reconnect.DISCONNECT_NEXT_TICK;
+            return;
+        }
+
         if (spot == Spot.QUEUED) {
             // The server refused to let us leave the wrong match that fast.
             if (dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
@@ -775,6 +791,7 @@ public final class DuelCore {
                     p.note("Server won't let us leave yet. Leaving through the hub, then queueing again...");
                     dbg("Slow down: sending " + s.hubCommand + ", queueing again in " + s.hubRequeueDelayMs + "ms");
                     hubPending = true;
+                    hubDodgeAt = now();
                     p.runQueueCommand(s.hubCommand);
                     final int at = seq;
                     schedule(s.hubRequeueDelayMs, () -> {
@@ -1519,6 +1536,7 @@ public final class DuelCore {
         myCode = null;
         opponentCode = null;
         holdSeq = -1;
+        hubDodgeAt = -1;
         countdownZeroAt = -1;
         if (armedSeq >= 0) p.disarmLeave();
         armedSeq = -1;

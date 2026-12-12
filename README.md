@@ -19,7 +19,7 @@ Each time you land in a game, the mods work out where everyone is:
   - both alone in different games  -> the one who landed later leaves to find the other
   - follower dodged                -> waits in /hub (followerWait=hub) until the opener holds an
                                       open game, so only one of you is searching at a time
-dodging and the server says "Woah there, slow down!" -> leave through /hub, queue again (slowDownAction=reconnect to disconnect instead)
+dodging and the server says "Woah there, slow down!" -> leave through /hub and queue again; if /hub is refused too, disconnect + reconnect (5s)
 repeat mode      -> when the game ends, the next round starts automatically. /ds stop to end.
 ```
 
@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.10.5.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.10.6.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
