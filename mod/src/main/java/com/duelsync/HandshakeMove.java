@@ -37,31 +37,49 @@ public final class HandshakeMove {
     private HandshakeMove() {}
 
     // ---- head-angle signal (see LookCode)
-    private static int[] look;
+    private static volatile int[] look;
     private static int lookPhase;
     private static long lookSwitchAt;
     private static final java.util.Random random = new java.util.Random();
+    /** When the game's main thread last applied the angle (it freezes while a new world loads). */
+    private static volatile long lastApplyAt;
 
     /** Show this head-angle code (A, then B, switching at random 0.2-0.6s); null stops. */
-    public static void setLook(String newCode) {
+    public static synchronized void setLook(String newCode) {
         int[] parsed = com.duelsync.core.LookCode.parse(newCode);
         if (parsed == null ? look == null : look != null && java.util.Arrays.equals(parsed, look)) return;
         DebugLog.write(parsed == null ? "Head-angle signal stopped" : "Head-angle signal started (code " + newCode + ")");
         look = parsed;
         lookPhase = random.nextInt(2);
         lookSwitchAt = System.currentTimeMillis() + com.duelsync.core.LookCode.nextPhase(random);
+        if (parsed == null) EarlyLook.stop();
     }
 
-    /** Call at the start and end of every client tick: keeps our view on the current angle. */
-    public static void applyLook() {
-        if (look == null || mc.thePlayer == null) return;
+    /** The angle to show right now (switching A/B at random times), or null if not signalling. Any thread. */
+    static synchronized float[] currentAngles() {
+        int[] l = look;
+        if (l == null) return null;
         long now = System.currentTimeMillis();
         if (now >= lookSwitchAt) {
             lookPhase ^= 1;
             lookSwitchAt = now + com.duelsync.core.LookCode.nextPhase(random);
         }
-        float yaw = com.duelsync.core.LookCode.degrees(look[lookPhase * 2]);
-        float pitch = com.duelsync.core.LookCode.degrees(look[lookPhase * 2 + 1]);
+        return new float[]{com.duelsync.core.LookCode.degrees(l[lookPhase * 2]), com.duelsync.core.LookCode.degrees(l[lookPhase * 2 + 1])};
+    }
+
+    /** Is the main thread keeping the angle up to date (not frozen loading a world)? */
+    static boolean mainThreadApplying() {
+        return System.currentTimeMillis() - lastApplyAt < 250;
+    }
+
+    /** Call at the start and end of every client tick: keeps our view on the current angle. */
+    public static void applyLook() {
+        if (look == null || mc.thePlayer == null) return;
+        float[] a = currentAngles();
+        if (a == null) return;
+        lastApplyAt = System.currentTimeMillis();
+        float yaw = a[0];
+        float pitch = a[1];
         mc.thePlayer.rotationYaw = yaw;
         mc.thePlayer.rotationPitch = pitch;
         mc.thePlayer.prevRotationYaw = yaw;

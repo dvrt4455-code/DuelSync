@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.network.play.server.S01PacketJoinGame;
 import net.minecraft.network.play.server.S02PacketChat;
 import net.minecraft.network.play.server.S07PacketRespawn;
+import net.minecraft.network.play.server.S08PacketPlayerPosLook;
 import net.minecraft.network.play.server.S0CPacketSpawnPlayer;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S45PacketTitle;
@@ -39,6 +40,11 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
                 DebugLog.write("New world from the server (" + msg.getClass().getSimpleName() + ")");
                 LookSignal.clear();
                 Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onServerWorldSwitch(arrivedAt));
+            } else if (msg instanceof S08PacketPlayerPosLook) {
+                // where the server put us: answer it now with our head-angle signal if the game is still loading
+                double[] pos = doublesOf(msg, 3);
+                java.util.Set<?> relative = (java.util.Set<?>) firstOfType(msg, java.util.Set.class);
+                if (pos != null && (relative == null || relative.isEmpty())) EarlyLook.onSpawnPosition(pos[0], pos[1], pos[2]);
             } else if (msg instanceof S0CPacketSpawnPlayer) {
                 // fields in order: entity id, uuid, x, y, z, yaw, pitch, ...
                 int[] ints = valuesOf(msg, int.class, 1);
@@ -89,5 +95,30 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
         int[] out = new int[n];
         for (int i = 0; i < n; i++) out[i] = ((Number) fields[i].get(obj)).intValue();
         return out;
+    }
+
+    private static double[] doublesOf(Object obj, int n) throws IllegalAccessException {
+        java.util.List<Double> found = new java.util.ArrayList<>();
+        for (java.lang.reflect.Field f : obj.getClass().getDeclaredFields()) {
+            if (f.getType() == double.class && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                f.setAccessible(true);
+                found.add(f.getDouble(obj));
+                if (found.size() == n) break;
+            }
+        }
+        if (found.size() < n) return null;
+        double[] out = new double[n];
+        for (int i = 0; i < n; i++) out[i] = found.get(i);
+        return out;
+    }
+
+    private static Object firstOfType(Object obj, Class<?> type) throws IllegalAccessException {
+        for (java.lang.reflect.Field f : obj.getClass().getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) && type.isAssignableFrom(f.getType())) {
+                f.setAccessible(true);
+                return f.get(obj);
+            }
+        }
+        return null;
     }
 }

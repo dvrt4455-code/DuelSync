@@ -799,6 +799,19 @@ public final class DuelCore {
             return;
         }
 
+        if (state == State.PLAYING && spot == Spot.IN_GAME && !awaitingSwitch) {
+            // Keep the countdown timing up to date after a match too: if the match gets undone (the partner
+            // had left), the dodge must use the real start time, not the first line we saw.
+            Matcher cd = s.countdownPattern.matcher(text);
+            if (cd.find() && !isPlayerChat(text)) {
+                try {
+                    long zero = Math.min(arrivedAt, now()) + Integer.parseInt(cd.group(1)) * 1000L;
+                    if (countdownZeroAt < 0 || zero < countdownZeroAt) countdownZeroAt = zero;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
         if (state == State.PLAYING) {
             if (spot == Spot.IN_GAME && s.gameEndPattern != null && !isPlayerChat(text)
                     && s.gameEndPattern.matcher(text).find()) {
