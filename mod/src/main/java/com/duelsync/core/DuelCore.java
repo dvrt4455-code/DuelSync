@@ -168,6 +168,8 @@ public final class DuelCore {
     private String nextLook;
     /** Saw the partner's head-angle signal in this game, for this try. */
     private int lookSeenSeq = -1;
+    /** Which of the partner's codes we saw (sent with "seen", so the host knows which of its games it was). */
+    private String lookSeenCode;
     /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
     private boolean switchMarkers;
     private boolean awaitingSwitch;
@@ -403,6 +405,10 @@ public final class DuelCore {
             }
         }
 
+        if (state == State.PLAYING && !repeat && now > protectUntil) {
+            resetDuel(); // single duel: matched and the safety window is over
+            return;
+        }
         if (state == State.ACTIVE || state == State.PLAYING) {
             if (now - lastHeard > s.peerTimeoutMs) {
                 endLocal("Lost contact with " + opponent + ". Duel cancelled.", true);
@@ -596,6 +602,10 @@ public final class DuelCore {
                 }
                 return;
             case "partner_left":
+                if (fromOpponent && !host && state == State.PLAYING && spot == Spot.IN_GAME && now <= protectUntil) {
+                    partnerGoneAfterMatch();
+                    return;
+                }
                 if (fromOpponent && !host && spot == Spot.IN_GAME && seenReported) {
                     dbg(opponent + " left our game: not confirmed any more");
                     seenReported = false;
@@ -629,7 +639,7 @@ public final class DuelCore {
                 if (fromOpponent && host) refMap(fromKey, m.integer("seq", -1), m.str("map"));
                 return;
             case "seen":
-                if (fromOpponent && host) refSeen(fromKey, m.integer("seq", -1));
+                if (fromOpponent && host && seenIsForThisGame(m.str("look"))) refSeen(fromKey, m.integer("seq", -1));
                 return;
             case "ready":
                 if (fromOpponent && host) refReady(fromKey, m.integer("seq", -1));
@@ -1120,23 +1130,42 @@ public final class DuelCore {
     }
 
     /**
-     * Host, repeat mode: we confirmed the match, but at the same moment the partner's dodge went off and they
+     * Host: we confirmed the match, but at the same moment the partner's dodge went off and they
      * left (their "matched" came too late). The fight hasn't started, so undo the match and carry on: we keep
      * this game open (re-checked from scratch) and the partner comes back.
      */
     private void unmatchIfPartnerLeft(int theirSeq) {
-        if (state != State.PLAYING || !repeat || spot != Spot.IN_GAME) return;
+        if (state != State.PLAYING || spot != Spot.IN_GAME) return;
         long now = now();
         if (now > protectUntil) return;
         if (countdownZeroAt > 0 && now > countdownZeroAt - 1000) return; // too late: the fight is starting
         if (theirs == null || theirSeq <= theirs.seq) return; // nothing new from them
-        dbg(opponent + " left right as the match was confirmed (their dodge went off first): not matched after all");
-        p.note(opponent + " left just before the match. Keeping this game open for them...");
+        partnerGoneAfterMatch();
+    }
+
+    /**
+     * Right after a match: the partner had already left this game (their dodge went off before our
+     * "seen"/"matched" reached them). Not a match after all. If the fight hasn't started, keep the game open for
+     * them; if it's starting, it's with a random player, so leave instead of playing it.
+     */
+    private void partnerGoneAfterMatch() {
+        long now = now();
         state = State.ACTIVE;
         seenReported = false;
         lookSeenSeq = -1;
         protectUntil = 0;
         lingerUntil = 0;
+        matchedThisRound = false;
+        boolean starting = countdownZeroAt > 0 && now > countdownZeroAt - 1000;
+        if (!starting) {
+            dbg(opponent + " left right as the match was confirmed: not matched after all, keeping this game open");
+            p.note(opponent + " left just before the match. Keeping this game open for them...");
+            updateLeaveTimer(now);
+        } else {
+            dbg(opponent + " left before the match: this one is with a random player, leaving");
+            p.note(opponent + " wasn't in this match after all (they left before it started). Leaving it...");
+            goStandby(true);
+        }
     }
 
     private void onMatched(String server) {
@@ -1152,15 +1181,12 @@ public final class DuelCore {
         lingerUntil = now + LINGER_MS;
         lingerCode = myCode;
         String opp = opponent;
-        if (repeat) {
-            state = State.PLAYING;
-            pendingLeave = false;
-            clearTasks();
-            p.matched(opp, server + " (round " + round + ")");
-        } else {
-            resetDuel();
-            p.matched(opp, server);
-        }
+        // Stay "playing" (also for a single duel) through the countdown, so a match the partner had
+        // just left can still be undone (see partnerGoneAfterMatch). A single duel ends after that.
+        state = State.PLAYING;
+        pendingLeave = false;
+        clearTasks();
+        p.matched(opp, repeat ? server + " (round " + round + ")" : server);
     }
 
     /** Guest: the host started a new round. */
@@ -1200,7 +1226,9 @@ public final class DuelCore {
         if (host) {
             refSeen(meKey, seq);
         } else {
-            send(Msg.of("seen").put("seq", seq));
+            Msg seen = Msg.of("seen").put("seq", seq);
+            if (lookSeenSeq == seq && lookSeenCode != null) seen.put("look", lookSeenCode);
+            send(seen);
             // Seeing them is proof: lock in the match now instead of waiting for the host's reply.
             onMatched(landedServer == null ? "?" : landedServer);
         }
@@ -1512,6 +1540,32 @@ public final class DuelCore {
         r.readyAt = now();
     }
 
+    /**
+     * Host: the partner says it saw us. With a slow relay this can arrive after we already left that game and
+     * landed in another one, maybe on the same mini server: it must not confirm the new game.
+     * A head-angle "seen" names the code it saw (a new one every game); a "seen" from the move alone isn't
+     * trusted right after landing, which is when a late one about the previous game would arrive.
+     */
+    private boolean seenIsForThisGame(String look) {
+        if (spot != Spot.IN_GAME) {
+            dbg("Ignored 'seen' from " + opponent + ": we're not in a game (it was about the one we left)");
+            send(Msg.of("partner_left")); // they've locked in on their side: tell them we're gone
+            return false;
+        }
+        if (!look.isEmpty()) {
+            if (look.equals(myLook)) return true;
+            dbg("Ignored 'seen' from " + opponent + ": they saw our code " + look + ", which was our previous game's");
+            send(Msg.of("partner_left"));
+            return false;
+        }
+        long since = now() - landedAt;
+        if (since < Math.max(1500, rttMs)) {
+            dbg("Ignored 'seen' (move) from " + opponent + ": only " + since + "ms after landing, may be about our previous game");
+            return false;
+        }
+        return true;
+    }
+
     private void refSeen(String key, int seqNo) {
         Rec r = recFor(key, seqNo);
         if (r == null) return;
@@ -1594,8 +1648,13 @@ public final class DuelCore {
 
     /** Another player in our world showed the partner's head-angle signal (packet reader). */
     public void onPartnerLook(int entityId, long arrivedAt) {
+        onPartnerLook(entityId, arrivedAt, null);
+    }
+
+    public void onPartnerLook(int entityId, long arrivedAt, String code) {
         if (!switchMarkers || state != State.ACTIVE || spot != Spot.IN_GAME || awaitingSwitch || lookSeenSeq == seq) return;
         lookSeenSeq = seq;
+        lookSeenCode = code;
         dbg("Saw " + opponent + "'s head-angle signal (entity " + entityId + ", " + (arrivedAt - landedAt) + "ms after landing)");
         if (!seenReported) reportSeen();
         updateLeaveTimer(now());

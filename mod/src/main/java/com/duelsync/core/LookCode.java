@@ -63,16 +63,21 @@ public final class LookCode {
      */
     public static final class Watcher {
         private java.util.List<int[]> want; // the partner's current and next codes
+        private java.util.List<String> wantText;
+        /** The code (as sent) that matched last time a match was reported. */
+        public String matchedCode;
         private boolean reported;
         private final Map<Integer, java.util.ArrayDeque<long[]>> history = new HashMap<>(); // {yaw, pitch, at}
 
         /** Set the code to look for. Returns the entity already showing it (from history), or -1. */
         public int setWanted(String codes, long now) {
             java.util.List<int[]> w = new java.util.ArrayList<>();
-            if (codes != null) for (String c : codes.split(";")) if (parse(c) != null) w.add(parse(c));
+            java.util.List<String> wt = new java.util.ArrayList<>();
+            if (codes != null) for (String c : codes.split(";")) if (parse(c) != null) { w.add(parse(c)); wt.add(c.trim()); }
             if (w.isEmpty()) w = null;
             if (sameCodes(w, want)) return -1;
             want = w;
+            wantText = wt;
             reported = false;
             if (w == null) return -1;
             for (Map.Entry<Integer, java.util.ArrayDeque<long[]>> e : history.entrySet()) {
@@ -126,7 +131,12 @@ public final class LookCode {
         }
 
         private boolean check(java.util.ArrayDeque<long[]> h, long now) {
-            for (int[] w : want) if (check(h, now, w)) return true;
+            for (int i = 0; i < want.size(); i++) {
+                if (check(h, now, want.get(i))) {
+                    matchedCode = wantText.get(i);
+                    return true;
+                }
+            }
             return false;
         }
 
