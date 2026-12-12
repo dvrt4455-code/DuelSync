@@ -84,9 +84,11 @@ public final class PartnerId {
 
     /** Is this the partner? Returns how we know ("account id" / "skin"), or null. */
     public static String matches(String uid, String skin) {
-        String pu = partnerUid, ps = partnerSkin;
+        String pu = partnerUid, ps = partnerSkin, me = myUid();
+        if (uid == null || uid.equals(me)) return null; // never ourselves
         if (pu != null && pu.equals(uid)) return "account id";
-        if (ps != null && ps.equals(skin)) return "skin";
+        // A skin only counts if it's not also ours (two accounts can share a skin).
+        if (ps != null && ps.equals(skin) && !ps.equals(mySkin)) return "skin";
         return null;
     }
 }
