@@ -32,6 +32,7 @@ public class ClientEvents {
         lastWorld = mc.theWorld;
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
+        if (inWorld && !DuelSync.core.isInGame() && mc.theWorld.getTotalWorldTime() % 40 == 0) PartnerId.learnMySkin();
         DuelSync.core.tick();
         HandshakeMove.tick();
         if (inWorld) showRelayStatus();

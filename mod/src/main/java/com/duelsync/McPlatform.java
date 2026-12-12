@@ -146,6 +146,21 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
+    public String[] myIdentity() {
+        return new String[]{PartnerId.myUid(), PartnerId.mySkin()};
+    }
+
+    @Override
+    public void setPartnerIdentity(String uid, String skin) {
+        if (uid != null && !uid.equals(PartnerId.partnerUid) || skin != null && !skin.equals(PartnerId.partnerSkin)) {
+            DebugLog.write("Partner identity: account " + (uid == null ? "?" : uid.substring(0, Math.min(8, uid.length())))
+                    + ", skin " + (skin == null ? "none" : skin.substring(0, Math.min(12, skin.length()))));
+        }
+        PartnerId.partnerUid = uid;
+        PartnerId.partnerSkin = skin;
+    }
+
+    @Override
     public void disarmLeave() {
         LeaveTimer.disarm();
     }

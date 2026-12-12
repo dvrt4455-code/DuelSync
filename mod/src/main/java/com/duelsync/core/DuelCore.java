@@ -65,6 +65,10 @@ public final class DuelCore {
         void armLeave(int seq, long atMillis, String command, boolean toLobby);
         /** Cancel the leave timer (we're staying). */
         void disarmLeave();
+        /** Our own account id and skin hash (to recognise each other from packets), or nulls. */
+        default String[] myIdentity() { return new String[]{null, null}; }
+        /** The partner's account id and skin hash, to look for in the game's packets (null = stop). */
+        default void setPartnerIdentity(String uid, String skin) {}
     }
 
     /** How messages reach other players. */
@@ -105,7 +109,7 @@ public final class DuelCore {
         /** Send the leave a little earlier than that, for the trip to the server. */
         public long leaveSafetyMs = 250;
         /** Host says "probably the same game" but nothing seen yet (e.g. one side still loading): wait until this close to the start. */
-        public long lastChanceMs = 400;
+        public long lastChanceMs = 1000;
         /** The server refuses /play ("slow down") if the last one was this recent: leave via the hub instead. */
         public long playCooldownMs = 4_500;
         public long leaveFallbackMs = 10_000;
@@ -156,6 +160,11 @@ public final class DuelCore {
     private long nextHeartbeat;
     private String myCode;
     private String opponentCode;
+    /** Seen the partner in this game's packets (tab list / spawn), for this try. */
+    private int packetSeenSeq = -1;
+    /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
+    private boolean switchMarkers;
+    private boolean awaitingSwitch;
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
@@ -543,6 +552,11 @@ public final class DuelCore {
 
             case "code":
                 if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
+                if (fromOpponent && (!m.str("uid").isEmpty() || !m.str("skin").isEmpty())) {
+                    String uid = m.str("uid").isEmpty() ? null : m.str("uid");
+                    String skin = m.str("skin").isEmpty() ? null : m.str("skin");
+                    p.setPartnerIdentity(uid, skin);
+                }
                 return;
 
             // ---- host -> player
@@ -838,6 +852,14 @@ public final class DuelCore {
         }
         Matcher m = s.countdownPattern.matcher(text);
         if (!m.find()) return;
+        if (awaitingSwitch) {
+            // "Sending you to" comes from the old server, which keeps sending its countdown until we move.
+            if (now() - landedAt < 5000) {
+                dbg("Ignored countdown line from the game we just left: " + text);
+                return;
+            }
+            awaitingSwitch = false; // never got the world switch; don't ignore forever
+        }
         int sec;
         try {
             sec = Integer.parseInt(m.group(1));
@@ -973,6 +995,7 @@ public final class DuelCore {
         lastTickSent = -1;
         lastCountdownSec = -1;
         pendingLeave = false;
+        awaitingSwitch = switchMarkers;
         dbg("Landed on " + server + " (#" + seq + ")");
         if (host) refReport(meKey, seq, server);
         else send(Msg.of("report").put("seq", seq).put("server", server));
@@ -1121,6 +1144,7 @@ public final class DuelCore {
 
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
+        if (packetSeenSeq == seq && spot == Spot.IN_GAME) return true;
         if (worldReady && spot == Spot.IN_GAME && p.opponentPresent(opponent)) return true;
         // Only bursts seen in THIS game: "Sending you to" arrives before the old world is gone.
         long since = Math.max(landedAt, worldReadyAt);
@@ -1154,7 +1178,11 @@ public final class DuelCore {
 
     private void shareCode() {
         if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
-        send(Msg.of("code").put("code", myCode));
+        Msg msg = Msg.of("code").put("code", myCode);
+        String[] me = p.myIdentity();
+        if (me != null && me[0] != null) msg.put("uid", me[0]);
+        if (me != null && me[1] != null) msg.put("skin", me[1]);
+        send(msg);
     }
 
     private boolean followerWaits() {
@@ -1514,6 +1542,29 @@ public final class DuelCore {
      * Call when a new world has loaded (we're actually in the game now, not just being sent there).
      * Until then we don't count as "alone in an empty game" (slow loading would fool that).
      */
+    /** The server moved us to a new world (packet reader, in packet order with chat lines). */
+    public void onServerWorldSwitch(long arrivedAt) {
+        switchMarkers = true;
+        if (awaitingSwitch) {
+            awaitingSwitch = false;
+            dbg("Now in the new game's world (" + (arrivedAt - landedAt) + "ms after landing)");
+        }
+    }
+
+    /** The partner showed up in this game's packets (tab list / spawn): proof they're here. */
+    public void onPartnerPacket(String how, long arrivedAt) {
+        if (!switchMarkers || state != State.ACTIVE || spot != Spot.IN_GAME || awaitingSwitch || packetSeenSeq == seq) return;
+        packetSeenSeq = seq;
+        dbg("Found " + opponent + " " + how + " (" + (arrivedAt - landedAt) + "ms after landing)");
+        if (!seenReported) reportSeen();
+        updateLeaveTimer(now());
+    }
+
+    /** For the packet reader's log: are we in a duel game right now? */
+    public boolean isInGame() {
+        return state == State.ACTIVE && spot == Spot.IN_GAME;
+    }
+
     public void onWorldLoaded() {
         if (state == State.ACTIVE && spot != Spot.IN_GAME && !outOfGame) {
             outOfGame = true; // left the game: we're in the hub / a lobby now
@@ -1598,6 +1649,7 @@ public final class DuelCore {
         queueAfterRejoin = false;
         myCode = null;
         opponentCode = null;
+        p.setPartnerIdentity(null, null);
         holdSeq = -1;
         hubDodgeAt = -1;
         countdownZeroAt = -1;
