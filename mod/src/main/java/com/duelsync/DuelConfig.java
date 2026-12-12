@@ -16,6 +16,9 @@ public class DuelConfig {
     /** Private channel for this server's players (random, so strangers on the public relay won't stumble into it). */
     public static final String DEFAULT_CHANNEL = "duelsync-96b8ee017aae";
 
+    public static final String DEFAULT_RATE_LIMIT =
+            "(?i)(slow down|too (fast|quickly|many)|don'?t spam|do not spam|please wait|wait (a|before)|cool ?down|rate ?limit)";
+
     public final String relayHost;
     public final int relayPort;
     public final String channel;
@@ -51,6 +54,13 @@ public class DuelConfig {
                 "When in the wrong match, leave when the countdown reaches this many seconds. -1 = leave immediately.");
         core.leaveFallbackMs = 1000L * c.getInt("leaveFallbackSeconds", "duels", 10, 1, 120,
                 "If told to leave but no countdown shows up (e.g. still waiting for an opponent), leave after this many seconds anyway.");
+        core.rateLimitPattern = compile(c.getString("rateLimitPattern", "duels", DEFAULT_RATE_LIMIT,
+                "Regex for the server telling you to slow down after queueing. When seen, the mod disconnects, "
+                        + "reconnects and keeps going. Player chat (lines with ': ') is ignored."), DEFAULT_RATE_LIMIT);
+        core.reconnectDelayMs = 1000L * c.getInt("reconnectDelaySeconds", "duels", 3, 1, 60,
+                "Seconds to wait after disconnecting before reconnecting.");
+        core.rejoinQueueDelayMs = 1000L * c.getInt("rejoinQueueDelaySeconds", "duels", 3, 0, 60,
+                "Seconds to wait after rejoining before queueing again.");
         core.maxAttempts = c.getInt("maxAttempts", "duels", 15, 1, 100,
                 "Give up after this many requeues.");
         core.syncToleranceMs = c.getInt("syncToleranceMs", "duels", 500, 50, 3000,

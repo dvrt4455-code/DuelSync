@@ -1,6 +1,7 @@
 package com.duelsync;
 
 import io.netty.channel.ChannelPipeline;
+import net.minecraft.client.Minecraft;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -14,9 +15,16 @@ public class ClientEvents {
         DuelSync.core.onGameText(clean(event.message.getUnformattedText()));
     }
 
+    private boolean wasInWorld;
+
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (event.phase == TickEvent.Phase.END) DuelSync.core.tick();
+        if (event.phase != TickEvent.Phase.END) return;
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean inWorld = mc.theWorld != null && mc.thePlayer != null;
+        if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
+        wasInWorld = inWorld;
+        DuelSync.core.tick();
     }
 
     /** Forge 1.8.9 has no event for on-screen titles, so peek at title packets as they arrive. */

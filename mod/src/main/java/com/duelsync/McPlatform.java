@@ -3,6 +3,11 @@ package com.duelsync;
 import com.duelsync.core.DuelCore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.audio.PositionedSoundRecord;
+import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.client.gui.GuiMultiplayer;
+import net.minecraft.client.multiplayer.GuiConnecting;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.event.ClickEvent;
 import net.minecraft.event.HoverEvent;
 import net.minecraft.util.ChatComponentText;
@@ -14,6 +19,7 @@ import net.minecraft.util.ResourceLocation;
 /** Connects the duel logic to the game: chat output, sounds and the queue command. */
 public class McPlatform implements DuelCore.Platform {
     private final Minecraft mc = Minecraft.getMinecraft();
+    private static ServerData lastServer;
 
     @Override
     public boolean runQueueCommand() {
@@ -56,6 +62,26 @@ public class McPlatform implements DuelCore.Platform {
     @Override
     public void log(String text) {
         DuelSync.LOG.info(text);
+    }
+
+    @Override
+    public boolean disconnect() {
+        ServerData server = mc.getCurrentServerData();
+        if (server == null || mc.theWorld == null) return false;
+        lastServer = server;
+        DuelSync.LOG.info("Disconnecting from {} to reconnect", server.serverIP);
+        mc.theWorld.sendQuittingDisconnectingPacket();
+        mc.loadWorld((WorldClient) null);
+        mc.displayGuiScreen(new GuiMultiplayer(new GuiMainMenu()));
+        return true;
+    }
+
+    @Override
+    public void reconnect() {
+        if (lastServer == null) return;
+        if (mc.theWorld != null) return; // already back on a server
+        DuelSync.LOG.info("Reconnecting to {}", lastServer.serverIP);
+        mc.displayGuiScreen(new GuiConnecting(new GuiMultiplayer(new GuiMainMenu()), mc, lastServer));
     }
 
     // ------------------------------------------------------------------

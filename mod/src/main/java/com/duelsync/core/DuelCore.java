@@ -33,6 +33,10 @@ public final class DuelCore {
         void invite(String id, String from);
         void matched(String opponent, String server);
         void log(String text);
+        /** Leave the Minecraft server (remember which one). Return false if not on a server. */
+        boolean disconnect();
+        /** Connect again to the server we just left. */
+        void reconnect();
     }
 
     /** How messages reach other players. */
@@ -56,10 +60,17 @@ public final class DuelCore {
         public long deliveryTimeoutMs = 8_000;
         public long peerTimeoutMs = 45_000;
         public long heartbeatMs = 15_000;
+        /** "Slow down" style server message. Lines containing ": " (player chat) are ignored. */
+        public Pattern rateLimitPattern;
+        public long reconnectDelayMs = 3_000;
+        public long rejoinQueueDelayMs = 3_000;
+        public long rejoinTimeoutMs = 30_000;
+        public int maxReconnectTries = 3;
     }
 
     private enum State { IDLE, OUTGOING, QUEUEING }
     private enum Phase { QUEUE, VERIFY }
+    private enum Reconnect { NONE, DISCONNECT_NEXT_TICK, WAITING, CONNECTING }
 
     private final Platform p;
     private final Transport net;
@@ -104,6 +115,12 @@ public final class DuelCore {
     private long rttMs = -1;
     private int pingsLeft;
     private long nextPingAt;
+
+    // ---- reconnect after "slow down"
+    private Reconnect reconnect = Reconnect.NONE;
+    private long reconnectAt;
+    private int reconnectTries;
+    private boolean queueAfterRejoin;
 
     /** Incoming invites: id -> challenger name. */
     private final Map<String, String> invites = new LinkedHashMap<>();
@@ -158,6 +175,8 @@ public final class DuelCore {
             }
             for (Runnable r : due) r.run();
         }
+
+        tickReconnect(now);
 
         if (state == State.OUTGOING) {
             if (!delivered && now >= deliveryDeadline) {
@@ -414,6 +433,16 @@ public final class DuelCore {
         if (state != State.QUEUEING || text == null) return;
         text = text.trim();
 
+        if (awaitingReport && reconnect == Reconnect.NONE && s.rateLimitPattern != null
+                && !text.contains(": ") && s.rateLimitPattern.matcher(text).find()) {
+            p.note("Server says to slow down. Reconnecting and continuing...");
+            awaitingReport = false;
+            queueAfterRejoin = true;
+            reconnectTries = 0;
+            reconnect = Reconnect.DISCONNECT_NEXT_TICK; // not inside the chat packet handler
+            return;
+        }
+
         if (awaitingReport) {
             Matcher m = s.sendingPattern.matcher(text);
             if (m.find()) {
@@ -503,6 +532,10 @@ public final class DuelCore {
         inServer = false;
         lastTickSent = -1;
         lastCountdownSec = -1;
+        if (reconnect != Reconnect.NONE) {
+            queueAfterRejoin = true; // queue once we're back on the server
+            return;
+        }
         awaitingReport = true;
         if (!p.runQueueCommand()) {
             p.error("You need to be on the server to queue.");
@@ -613,6 +646,69 @@ public final class DuelCore {
     }
 
     // =====================================================================================
+    // reconnect after "slow down"
+    // =====================================================================================
+
+    private void tickReconnect(long now) {
+        switch (reconnect) {
+            case DISCONNECT_NEXT_TICK:
+                if (p.disconnect()) {
+                    reconnect = Reconnect.WAITING;
+                    reconnectAt = now + s.reconnectDelayMs;
+                } else {
+                    reconnect = Reconnect.NONE; // wasn't on a server; nothing to do
+                    if (queueAfterRejoin && state == State.QUEUEING) {
+                        queueAfterRejoin = false;
+                        schedule(s.rejoinQueueDelayMs, this::queueIfActive);
+                    }
+                }
+                break;
+            case WAITING:
+                if (now >= reconnectAt) {
+                    reconnectTries++;
+                    reconnect = Reconnect.CONNECTING;
+                    reconnectAt = now + s.rejoinTimeoutMs;
+                    p.reconnect();
+                }
+                break;
+            case CONNECTING:
+                if (now >= reconnectAt) {
+                    if (reconnectTries >= s.maxReconnectTries) {
+                        reconnect = Reconnect.NONE;
+                        queueAfterRejoin = false;
+                        if (state != State.IDLE) endLocal("Couldn't reconnect to the server.", true);
+                    } else {
+                        reconnect = Reconnect.WAITING;
+                        reconnectAt = now + s.reconnectDelayMs;
+                    }
+                }
+                break;
+            default:
+        }
+    }
+
+    /** Call when the player has (re)joined a server and is in the world. */
+    public void onJoinedServer() {
+        if (reconnect != Reconnect.CONNECTING) return;
+        reconnect = Reconnect.NONE;
+        reconnectTries = 0;
+        if (queueAfterRejoin && state == State.QUEUEING) {
+            queueAfterRejoin = false;
+            p.note("Back on the server. Queueing again...");
+            schedule(s.rejoinQueueDelayMs, this::queueIfActive);
+        }
+        queueAfterRejoin = false;
+    }
+
+    private void queueIfActive() {
+        if (state == State.QUEUEING) queueNow();
+    }
+
+    public boolean isReconnecting() {
+        return reconnect != Reconnect.NONE;
+    }
+
+    // =====================================================================================
     // helpers
     // =====================================================================================
 
@@ -641,6 +737,7 @@ public final class DuelCore {
         ticks.clear();
         refDeadlineAction = null;
         pingsLeft = 0;
+        queueAfterRejoin = false;
         clearTasks();
     }
 
