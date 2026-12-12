@@ -36,7 +36,7 @@ public class ClientEvents {
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
         DuelSync.core.tick();
-        SneakSignal.tick();
+        HandshakeMove.tick();
         if (inWorld) showRelayStatus();
     }
 

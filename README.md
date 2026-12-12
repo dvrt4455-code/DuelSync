@@ -9,10 +9,13 @@ Bob accepts                  -> both mods run the mode's /play command
 "Sending you to mini183AK!"  -> both mods compare server names
   different servers          -> both leave at the 2s countdown mark and requeue
   same server                -> each mod confirms the opponent is IN its own game:
-                                - secret sneak handshake: each mod sneaks a random short/long
-                                  pattern and watches the other players for the opponent's
+                                - secret handshake move: one quick burst of jump + 2-4 shift
+                                  taps + 1-3 arm swings (random per duel, only the two mods
+                                  know it), with a fixed rhythm; each mod watches the other
+                                  players for the opponent's exact burst
                                   (works even when the server hides names before the match)
                                 - or the opponent's name in the scoreboard / loaded players
+                                - different map names in the sidebar = different match
      opponent confirmed      -> "Matched with Bob!"  (never leaves a game the opponent is in)
      not found               -> backup: compare countdown timing; leave at 2s if it's another duel
 dodging and server says "Woah there, slow down!" -> disconnect, reconnect, queue again and carry on
@@ -29,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.3.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.4.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -68,7 +71,8 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `leaveAtSeconds` | `2` | Leave the wrong match at this countdown number (`-1` = right away) |
 | `leaveFallbackSeconds` | `10` | Told to leave but no countdown appears: leave after this long |
 | `syncToleranceMs2` | `800` | Backup check only: how close both players' countdowns must be |
-| `sneakSignal` | `true` | The sneak handshake. Your character briefly sneaks after landing in a game |
+| `handshakeMove` | `true` | The handshake move. Your character jumps, taps shift and swings for about a second after landing |
+| `mapCheck` / `mapPattern` | `true` / `Map: (.+)` | Read the map from the sidebar; different maps = dodge |
 | `maxAttempts` | `15` | Give up after this many requeues |
 | `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
 | `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |

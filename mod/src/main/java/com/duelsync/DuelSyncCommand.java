@@ -124,6 +124,8 @@ public class DuelSyncCommand extends CommandBase {
             for (NetworkPlayerInfo info : net.getPlayerInfoMap()) tab.add(info.getGameProfile().getName());
         }
         out.info("Tab list: " + (tab.isEmpty() ? "none" : String.join(", ", tab.subList(0, Math.min(tab.size(), 30)))));
+        String map = new McPlatform().currentMap();
+        out.info("Map (from sidebar): " + (map == null ? "not found" : map));
     }
 
     private void help(McPlatform m) {

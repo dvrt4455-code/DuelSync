@@ -29,10 +29,12 @@ public final class DuelCore {
         boolean runQueueCommand(String command);
         /** Is this player in our current game (scoreboard team or loaded in the world)? */
         boolean opponentPresent(String name);
-        /** Sneak in this pattern (S = short, L = long), repeating; null = stop and let go of sneak. */
-        void setSignal(String pattern);
-        /** Has some other player in our world just sneaked in this pattern? */
-        boolean sawSignal(String pattern);
+        /** Perform the handshake move with this code ("taps,swings"), repeating; null = stop. */
+        void setSignal(String code);
+        /** Has some other player in our world just done the handshake move with this code? */
+        boolean sawSignal(String code);
+        /** The map name shown in our game (scoreboard sidebar), or null if not known. */
+        String currentMap();
         void info(String text);
         void note(String text);   // less important, shown gray
         void error(String text);
@@ -60,10 +62,11 @@ public final class DuelCore {
         public long repeatDelayMs = 3_000;
         /** Wait this long after landing before trusting the scoreboard/world (old server's data is cleared). */
         public long presenceDelayMs = 1_500;
-        /** Sneak handshake: works even when the server hides real names before the match. */
+        /** Handshake move: works even when the server hides real names before the match. */
         public boolean sneakSignal = true;
         public long signalStartDelayMs = 500;
-        public int signalLength = 3;
+        /** Compare map names: different maps = different matches. */
+        public boolean mapCheck = true;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         public int leaveAtSeconds = 2;
@@ -110,6 +113,8 @@ public final class DuelCore {
     private int round;
     private String myPattern;
     private String opponentPattern;
+    private boolean mapReported;
+    private final Map<String, String> maps = new HashMap<>();
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
@@ -269,6 +274,17 @@ public final class DuelCore {
         boolean signalWanted = s.sneakSignal && myPattern != null && state == State.QUEUEING && inServer
                 && now - landedAt >= s.signalStartDelayMs;
         p.setSignal(signalWanted ? myPattern : null);
+
+        if (s.mapCheck && state == State.QUEUEING && inServer && !mapReported && now - landedAt >= s.presenceDelayMs) {
+            String map = p.currentMap();
+            if (map != null && !map.isEmpty()) {
+                mapReported = true;
+                p.log("Map: " + map);
+                if (host) refMap(meKey, attempt, map);
+                else send(Msg.of("map").put("attempt", attempt).put("map", map));
+                if (state == State.IDLE) return;
+            }
+        }
 
         if (state == State.QUEUEING && inServer && !seenReported && now - landedAt >= s.signalStartDelayMs
                 && opponentConfirmed(now)) {
@@ -437,10 +453,13 @@ public final class DuelCore {
             case "seen":
                 if (fromOpponent && host) refSeen();
                 return;
+            case "map":
+                if (fromOpponent && host) refMap(fromKey, m.integer("attempt", -1), m.str("map"));
+                return;
             case "signal":
                 if (fromOpponent) {
                     String pat = m.str("pattern");
-                    if (pat.matches("[SL]{2,12}")) opponentPattern = pat;
+                    if (Handshake.isValidCode(pat)) opponentPattern = pat;
                 }
                 return;
             case "game_over":
@@ -625,6 +644,7 @@ public final class DuelCore {
                 landedAt = now();
                 landedServer = server;
                 seenReported = false;
+                mapReported = false;
                 shareSignal(); // again, in case the first one got lost
                 p.log("Landed on " + server + " (attempt " + attempt + ")");
                 if (host) refReport(meKey, attempt, server);
@@ -731,12 +751,7 @@ public final class DuelCore {
     private void shareSignal() {
         if (!s.sneakSignal) return;
         if (myPattern == null) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < s.signalLength; i++) sb.append(random.nextBoolean() ? 'S' : 'L');
-            // avoid all-short / all-long, which a random player could do by accident
-            if (sb.indexOf("S") < 0) sb.setCharAt(1, 'S');
-            if (sb.indexOf("L") < 0) sb.setCharAt(2, 'L');
-            myPattern = sb.toString();
+            myPattern = Handshake.code(2 + random.nextInt(3), 1 + random.nextInt(3)); // 2-4 shift taps, 1-3 swings
         }
         send(Msg.of("signal").put("pattern", myPattern));
     }
@@ -808,6 +823,7 @@ public final class DuelCore {
         refServer = null;
         reports.clear();
         ticks.clear();
+        maps.clear();
         setDeadline(s.attemptTimeoutMs + delay, () -> nextAttempt("Nobody got into a match."));
         send(Msg.of("queue").put("attempt", n).put("max", s.maxAttempts).put("delay", delay).put("reason", reason)
                 .put("round", round));
@@ -866,6 +882,16 @@ public final class DuelCore {
             p.log("Countdown " + sec + ": gap " + gap + "ms (relay delay est. " + (rttMs >= 0 ? rttMs / 2 : -1) + "ms)");
             if (gap <= s.syncToleranceMs) refMatched();
             else nextAttempt("Same server but a different match (countdowns out of sync).");
+        }
+    }
+
+    /** Different map names can't be the same match. */
+    private void refMap(String key, int att, String map) {
+        if (att != refAttempt || state != State.QUEUEING) return;
+        maps.put(key, map);
+        String a = maps.get(meKey), b = maps.get(opponent.toLowerCase());
+        if (a != null && b != null && !a.equalsIgnoreCase(b)) {
+            nextAttempt("Different maps (" + a + " / " + b + ").");
         }
     }
 

@@ -9,6 +9,8 @@ import net.minecraft.client.multiplayer.GuiConnecting;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.scoreboard.Score;
+import net.minecraft.scoreboard.ScoreObjective;
 import net.minecraft.scoreboard.ScorePlayerTeam;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.event.ClickEvent;
@@ -68,13 +70,33 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
-    public void setSignal(String pattern) {
-        SneakSignal.set(pattern);
+    public void setSignal(String code) {
+        HandshakeMove.set(code);
     }
 
     @Override
-    public boolean sawSignal(String pattern) {
-        return SneakSignal.saw(pattern);
+    public boolean sawSignal(String code) {
+        return HandshakeMove.saw(code);
+    }
+
+    /** Reads "Map: X" (or whatever mapPattern says) from the scoreboard sidebar. */
+    @Override
+    public String currentMap() {
+        if (mc.theWorld == null) return null;
+        Scoreboard board = mc.theWorld.getScoreboard();
+        ScoreObjective sidebar = board.getObjectiveInDisplaySlot(1);
+        if (sidebar == null) return null;
+        for (Score score : board.getSortedScores(sidebar)) {
+            String name = score.getPlayerName();
+            String line = ScorePlayerTeam.formatPlayerName(board.getPlayersTeam(name), name);
+            line = ClientEvents.clean(line).replaceAll("[^\\x20-\\x7E]", "").trim();
+            java.util.regex.Matcher m = DuelSync.config.mapPattern.matcher(line);
+            if (m.find()) {
+                String map = m.group(1).trim();
+                if (!map.isEmpty()) return map;
+            }
+        }
+        return null;
     }
 
     @Override

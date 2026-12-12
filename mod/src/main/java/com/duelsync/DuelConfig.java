@@ -28,6 +28,8 @@ public class DuelConfig {
     public final java.util.List<String> relays = new java.util.ArrayList<>();
     public final String channel;
     public final boolean sounds;
+    public final Pattern mapPattern;
+    public static final String DEFAULT_MAP = "(?i)\\bMap: ?(.+)";
     public final DuelCore.Settings core = new DuelCore.Settings();
 
     public DuelConfig(File file) {
@@ -96,9 +98,14 @@ public class DuelConfig {
                 "Seconds to wait after disconnecting before reconnecting.");
         core.rejoinQueueDelayMs = 1000L * c.getInt("rejoinQueueDelaySeconds", "duels", 3, 0, 60,
                 "Seconds to wait after rejoining before queueing again.");
-        core.sneakSignal = c.getBoolean("sneakSignal", "duels", true,
-                "Confirm the opponent with a secret sneak pattern before the match (works even when the server hides names). "
-                        + "Your character briefly sneaks a few times right after landing in a game.");
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("sneakSignal");
+        core.sneakSignal = c.getBoolean("handshakeMove", "duels", true,
+                "Confirm the opponent with a secret move before the match (works even when the server hides names): "
+                        + "your character jumps, taps shift and swings its arm in a quick burst right after landing in a game.");
+        core.mapCheck = c.getBoolean("mapCheck", "duels", true,
+                "Compare map names from the scoreboard sidebar: different maps = different matches, so dodge.");
+        mapPattern = compile(c.getString("mapPattern", "duels", DEFAULT_MAP,
+                "Regex for the map line in the scoreboard sidebar. Group 1 = map name."), DEFAULT_MAP);
         core.maxAttempts = c.getInt("maxAttempts", "duels", 15, 1, 100,
                 "Give up after this many requeues.");
         core.syncToleranceMs = c.getInt("syncToleranceMs2", "duels", 800, 50, 3000,
