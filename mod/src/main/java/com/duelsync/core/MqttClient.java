@@ -84,6 +84,21 @@ public final class MqttClient {
         if (connected) sendSubscribe(topic);
     }
 
+    public void unsubscribe(String topic) {
+        subscriptions.remove(topic);
+        if (!connected) return;
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        int id;
+        synchronized (this) {
+            id = packetId++;
+            if (packetId > 0xFFFF) packetId = 1;
+        }
+        body.write(id >> 8);
+        body.write(id);
+        writeString(body, topic);
+        write(packet(0xA2, body.toByteArray()));
+    }
+
     public boolean publish(String topic, String payload) {
         if (!connected) return false;
         ByteArrayOutputStream body = new ByteArrayOutputStream();

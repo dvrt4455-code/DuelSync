@@ -15,7 +15,7 @@ import org.apache.logging.log4j.Logger;
 @Mod(modid = DuelSync.MODID, name = "DuelSync", version = DuelSync.VERSION, acceptedMinecraftVersions = "[1.8.9]")
 public class DuelSync {
     public static final String MODID = "duelsync";
-    public static final String VERSION = "2.1.0";
+    public static final String VERSION = "2.1.1";
     public static final Logger LOG = LogManager.getLogger("DuelSync");
 
     public static DuelConfig config;
@@ -24,6 +24,20 @@ public class DuelSync {
     public static String playerName;
     /** Last relay problem, shown to the player if it can't connect. */
     public static volatile String lastRelayProblem = "still connecting";
+
+    /** Follow account switches: listen for challenges under the new name. */
+    public static void switchName(String newName) {
+        if (newName == null || newName.isEmpty() || newName.equals(playerName)) return;
+        String oldTopic = DuelCore.topicFor(config.channel, playerName);
+        String newTopic = DuelCore.topicFor(config.channel, newName);
+        LOG.info("Account changed: {} -> {}", playerName, newName);
+        for (MqttClient r : relays) {
+            r.unsubscribe(oldTopic);
+            r.subscribe(newTopic);
+        }
+        core.setName(newName);
+        playerName = newName;
+    }
 
     public static int connectedRelays() {
         int n = 0;

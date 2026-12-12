@@ -75,8 +75,8 @@ public final class DuelCore {
     private final Platform p;
     private final Transport net;
     private final Settings s;
-    private final String me;      // our name as shown
-    private final String meKey;   // lowercase
+    private String me;      // our name as shown
+    private String meKey;   // lowercase
     private final ConcurrentLinkedQueue<String> inbox = new ConcurrentLinkedQueue<>();
     private final SecureRandom random = new SecureRandom();
 
@@ -138,6 +138,24 @@ public final class DuelCore {
         this.p = platform;
         this.net = transport;
         this.s = settings;
+    }
+
+    public String name() {
+        return me;
+    }
+
+    /**
+     * The player switched Minecraft accounts. Any duel or invite belongs to the old account,
+     * so it's cancelled. (The caller moves the relay subscription to the new name.)
+     */
+    public void setName(String newName) {
+        if (newName == null || newName.equals(me)) return;
+        if (state != State.IDLE) endLocal("You switched accounts, so the duel was cancelled.", true);
+        invites.clear();
+        inviteTimes.clear();
+        probeTarget = null;
+        me = newName;
+        meKey = newName.toLowerCase();
     }
 
     public static String topicFor(String prefix, String name) {

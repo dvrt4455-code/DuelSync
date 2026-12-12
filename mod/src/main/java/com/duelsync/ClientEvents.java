@@ -24,6 +24,15 @@ public class ClientEvents {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = mc.theWorld != null && mc.thePlayer != null;
+
+        // Use the account we're actually playing as (account switcher mods change it after startup).
+        String current = inWorld ? mc.thePlayer.getGameProfile().getName() : mc.getSession().getUsername();
+        if (current != null && !current.equals(DuelSync.playerName)) {
+            String old = DuelSync.playerName;
+            DuelSync.switchName(current);
+            if (inWorld) new McPlatform().note("Now using account " + current + " (was " + old + ").");
+        }
+
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
         DuelSync.core.tick();
