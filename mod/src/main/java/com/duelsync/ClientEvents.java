@@ -14,7 +14,6 @@ public class ClientEvents {
         if (event.message == null) return;
         String text = clean(event.message.getUnformattedText());
         DuelSync.core.onGameText(text);
-        if (DuelSync.core.shouldHide(text)) event.setCanceled(true); // handshake line: don't show it
     }
 
     private boolean wasInWorld;

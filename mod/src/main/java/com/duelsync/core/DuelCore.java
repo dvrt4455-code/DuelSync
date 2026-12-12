@@ -38,8 +38,6 @@ public final class DuelCore {
     public interface Platform {
         /** Send a chat command (e.g. /play duels_op_duel or /hub). Return false if not on a server. */
         boolean runQueueCommand(String command);
-        /** Say something in chat (the chat handshake). */
-        void sendChat(String message);
         void info(String text);
         void note(String text);   // less important, shown gray
         void error(String text);
@@ -91,16 +89,13 @@ public final class DuelCore {
         public long presenceDelayMs = 1_500;
         public boolean sneakSignal = true;
         public boolean mapCheck = true;
-        /** Chat handshake: say "gl <secret number>" in the pre-game chat (only players in the same game see it). */
-        public boolean chatHandshake = true;
-        public String chatGreeting = "gl";
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         public int leaveAtSeconds = 2;
         public long leaveFallbackMs = 10_000;
         /** Give up after this many dodges in one round (0 = never give up). */
         public int maxAttempts = 0;
-        public long syncToleranceMs = 800;
+        public long syncToleranceMs = 500;
         public long inviteTimeoutMs = 60_000;
         public long deliveryTimeoutMs = 8_000;
         public long peerTimeoutMs = 45_000;
@@ -139,11 +134,6 @@ public final class DuelCore {
     private long nextHeartbeat;
     private String myCode;
     private String opponentCode;
-    private String myChatCode;
-    private String opponentChatCode;
-    private boolean chatSeen;
-    private boolean chatEcho;
-    private int chatSent;
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
@@ -189,7 +179,6 @@ public final class DuelCore {
         int commandedSeq = -1;
         long commandedAt;
         boolean held;
-        long chatOkAt = -1;
 
         void reset(int newSeq, boolean nowStandby) {
             seq = newSeq;
@@ -202,7 +191,6 @@ public final class DuelCore {
             seen = false;
             commandedSeq = -1;
             held = false;
-            chatOkAt = -1;
         }
     }
     private final Rec mine = new Rec();
@@ -319,12 +307,6 @@ public final class DuelCore {
         // handshake move while we're in a game during matchmaking
         boolean signalWanted = s.sneakSignal && myCode != null && state == State.ACTIVE && spot == Spot.IN_GAME;
         p.setSignal(signalWanted ? myCode : null);
-
-        if (state == State.ACTIVE && spot == Spot.IN_GAME && s.chatHandshake && myChatCode != null && !seenReported
-                && chatSent < 2 && now - landedAt >= 300 + chatSent * 2_000L) {
-            p.sendChat((chatSent == 0 ? s.chatGreeting : s.chatGreeting + " " + s.chatGreeting) + " " + myChatCode);
-            chatSent++;
-        }
 
         if (state == State.ACTIVE && spot == Spot.IN_GAME) {
             if (!seenReported && opponentConfirmed()) {
@@ -492,7 +474,6 @@ public final class DuelCore {
 
             case "code":
                 if (fromOpponent && Handshake.isValidCode(m.str("code"))) opponentCode = m.str("code");
-                if (fromOpponent && m.str("chat").matches("\\d{3}")) opponentChatCode = m.str("chat");
                 return;
 
             // ---- host -> player
@@ -534,9 +515,6 @@ public final class DuelCore {
                 return;
             case "seen":
                 if (fromOpponent && host) refSeen(fromKey, m.integer("seq", -1));
-                return;
-            case "chatok":
-                if (fromOpponent && host) refChatOk(fromKey, m.integer("seq", -1));
                 return;
             case "game_over":
                 if (fromOpponent && host) refGameOver();
@@ -674,19 +652,6 @@ public final class DuelCore {
         text = text.trim();
         if (text.isEmpty()) return;
 
-        if (s.chatHandshake && opponentChatCode != null && spot == Spot.IN_GAME && state == State.ACTIVE
-                && isHandshakeLine(text, opponentChatCode)) {
-            chatSeen = true; // only players in the same game get each other's pre-game chat
-            return;
-        }
-        if (s.chatHandshake && myChatCode != null && spot == Spot.IN_GAME && state == State.ACTIVE
-                && !chatEcho && isHandshakeLine(text, myChatCode)) {
-            chatEcho = true; // our own line came back: chat works in this game
-            if (host) refChatOk(meKey, seq);
-            else send(Msg.of("chatok").put("seq", seq));
-            return;
-        }
-
         if (hubPending && s.hubConfirmPattern != null && !isPlayerChat(text) && s.hubConfirmPattern.matcher(text).find()) {
             hubPending = false;
             p.runQueueCommand(s.hubCommand); // "Are you sure? Type /hub again"
@@ -751,8 +716,8 @@ public final class DuelCore {
             if (!pendingLeave) {
                 // Not confirmed, and not told to dodge. If the other mod is reachable, trust the host's
                 // decision (it dodges clear wrong matches); only dodge on our own if we've lost touch.
-                if (now - lastHeard < 3_000 || holdSeq == seq) return;
-                p.note("Couldn't confirm " + opponent + " by the " + leaveAt + "s mark and lost touch with their mod. Dodging...");
+                if (holdSeq == seq) return; // same server, same map, countdowns started together: stay
+                p.note("Couldn't confirm " + opponent + " by the " + leaveAt + "s mark. Dodging...");
                 pendingToLobby = followerWaits() && !host;
             }
             doLeave();
@@ -772,9 +737,6 @@ public final class DuelCore {
         lastTickSent = -1;
         lastCountdownSec = -1;
         pendingLeave = false;
-        chatSeen = false;
-        chatEcho = false;
-        chatSent = 0;
         p.log("Landed on " + server + " (#" + seq + ")");
         if (host) refReport(meKey, seq, server);
         else send(Msg.of("report").put("seq", seq).put("server", server));
@@ -901,7 +863,6 @@ public final class DuelCore {
 
     private boolean opponentConfirmed() {
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
-        if (chatSeen && spot == Spot.IN_GAME) return true;
         if (p.opponentPresent(opponent)) return true;
         return s.sneakSignal && opponentCode != null && p.sawSignal(opponentCode);
     }
@@ -915,8 +876,7 @@ public final class DuelCore {
 
     private void shareCode() {
         if (myCode == null) myCode = Handshake.code(2 + random.nextInt(2), 1 + random.nextInt(2));
-        if (myChatCode == null) myChatCode = String.valueOf(100 + random.nextInt(900));
-        send(Msg.of("code").put("code", myCode).put("chat", myChatCode));
+        send(Msg.of("code").put("code", myCode));
     }
 
     private boolean followerWaits() {
@@ -1027,7 +987,7 @@ public final class DuelCore {
         }
 
         // --- probably the same game (same server + map, countdowns started together): hold, don't dodge
-        boolean mapsOk = mine.map == null || theirs.map == null || mine.map.equalsIgnoreCase(theirs.map);
+        boolean mapsOk = mine.map != null && theirs.map != null && mine.map.equalsIgnoreCase(theirs.map);
         if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mapsOk && !mine.held) {
             Long gap = commonTickGap(mine, theirs);
             if (gap != null && gap <= 250) {
@@ -1071,8 +1031,6 @@ public final class DuelCore {
         }
     }
 
-    static final long CHAT_CONFIRM_MS = 1_500;
-
     private boolean notCommanded(Rec r, long now) {
         // re-send after a while in case the message got lost
         return r.commandedSeq != r.seq || now - r.commandedAt > 8_000;
@@ -1094,10 +1052,6 @@ public final class DuelCore {
             why = "The countdown started without " + yName + ": wrong match.";
         } else if (y.landed && y.countdownAt < 0 && now - x.countdownAt > s.landGraceMs) {
             why = yName + " is in a different game on the same server: wrong match.";
-        } else if (y.landed && x.chatOkAt >= 0 && y.chatOkAt >= 0
-                && now - Math.max(x.chatOkAt, y.chatOkAt) > CHAT_CONFIRM_MS) {
-            // Chat works in both games, but neither of us got the other's handshake line.
-            why = "Same server but a different match (your chats can't see each other).";
         } else if (y.landed && y.countdownAt >= 0) {
             Long gap = commonTickGap(x, y);
             if (gap != null && gap > s.syncToleranceMs) why = "Same server but a different match (countdowns out of sync).";
@@ -1171,12 +1125,6 @@ public final class DuelCore {
         Rec r = recFor(key, seqNo);
         if (r == null) return;
         r.map = map;
-    }
-
-    private void refChatOk(String key, int seqNo) {
-        Rec r = recFor(key, seqNo);
-        if (r == null || r.chatOkAt >= 0) return;
-        r.chatOkAt = now();
     }
 
     private void refSeen(String key, int seqNo) {
@@ -1301,11 +1249,6 @@ public final class DuelCore {
         myCode = null;
         opponentCode = null;
         holdSeq = -1;
-        myChatCode = null;
-        opponentChatCode = null;
-        chatSeen = false;
-        chatEcho = false;
-        chatSent = 0;
         mine.reset(0, true);
         theirs.reset(0, true);
         attempts = 0;
@@ -1359,19 +1302,6 @@ public final class DuelCore {
         StringBuilder sb = new StringBuilder();
         for (byte x : b) sb.append(String.format("%02x", x));
         return sb.toString();
-    }
-
-    private boolean isHandshakeLine(String text, String code) {
-        if (code == null) return false;
-        String t = text.toLowerCase();
-        return t.endsWith(" " + code) && t.contains(s.chatGreeting.toLowerCase() + " ");
-    }
-
-    /** Hide our own and our partner's handshake lines from chat. */
-    public boolean shouldHide(String text) {
-        if (!s.chatHandshake || text == null || state == State.IDLE) return false;
-        text = text.trim();
-        return isHandshakeLine(text, myChatCode) || isHandshakeLine(text, opponentChatCode);
     }
 
     private static final Pattern PLAYER_CHAT = Pattern.compile("^(?:\\[[^\\]]{1,20}\\] ?){0,3}[A-Za-z0-9_]{1,16}: ");

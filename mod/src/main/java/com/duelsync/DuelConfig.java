@@ -113,13 +113,10 @@ public class DuelConfig {
         }
         core.maxAttempts = c.getInt("maxTriesPerRound", "duels", 0, 0, 10000,
                 "Give up after this many dodges in one round. 0 = keep trying until you're in a match together.");
-        core.chatHandshake = c.getBoolean("chatHandshake", "duels", true,
-                "Right after landing, say '<greeting> <secret number>' in the pre-game chat. Only players in the same "
-                        + "game see pre-game chat, so if your partner's number shows up, they're in your game. "
-                        + "These lines are hidden from both of your chats.");
-        core.chatGreeting = c.getString("chatGreeting", "duels", "gl",
-                "Word used in the chat handshake (letters only).");
-        if (!core.chatGreeting.matches("[A-Za-z]{1,10}")) core.chatGreeting = "gl";
+        if (c.hasCategory("duels")) {
+            c.getCategory("duels").remove("chatHandshake");
+            c.getCategory("duels").remove("chatGreeting");
+        }
         core.strategy = c.getString("strategy", "duels", "hybrid",
                 "hybrid = one player opens a game and holds it, the other joins it (best when players wait in open games). "
                         + "together = both always queue at the same moment.",
@@ -133,10 +130,13 @@ public class DuelConfig {
                 "Command to leave a game without queueing (used by followerWait=hub).");
         core.hubConfirmPattern = compile(c.getString("hubConfirmPattern", "duels", DEFAULT_HUB_CONFIRM,
                 "If the server asks to confirm leaving, the hub command is sent again."), DEFAULT_HUB_CONFIRM);
-        core.syncToleranceMs = c.getInt("syncToleranceMs2", "duels", 800, 50, 3000,
+        core.syncToleranceMs = c.getInt("syncToleranceMs3", "duels", 500, 50, 3000,
                 "Backup check only (the main check is seeing the opponent in your game): max gap (ms) between both "
                         + "players seeing the same countdown number to count as the same match.");
-        if (c.hasCategory("duels")) c.getCategory("duels").remove("syncToleranceMs");
+        if (c.hasCategory("duels")) {
+            c.getCategory("duels").remove("syncToleranceMs");
+            c.getCategory("duels").remove("syncToleranceMs2");
+        }
 
         sounds = c.getBoolean("sounds", "general", true,
                 "Play a sound for challenges and matches.");
