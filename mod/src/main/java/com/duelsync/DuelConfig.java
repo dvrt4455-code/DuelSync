@@ -55,7 +55,7 @@ public class DuelConfig {
         core.leaveFallbackMs = 1000L * c.getInt("leaveFallbackSeconds", "duels", 10, 1, 120,
                 "If told to leave but no countdown shows up (e.g. still waiting for an opponent), leave after this many seconds anyway.");
         core.rateLimitPattern = compile(c.getString("rateLimitPattern", "duels", DEFAULT_RATE_LIMIT,
-                "Regex for the server telling you to slow down after queueing. When seen, the mod disconnects, "
+                "Regex for the server telling you to slow down when the mod tries to leave (dodge) a wrong match. The mod then disconnects, "
                         + "reconnects and keeps going. Player chat (lines with ': ') is ignored."), DEFAULT_RATE_LIMIT);
         core.reconnectDelayMs = 1000L * c.getInt("reconnectDelaySeconds", "duels", 3, 1, 60,
                 "Seconds to wait after disconnecting before reconnecting.");

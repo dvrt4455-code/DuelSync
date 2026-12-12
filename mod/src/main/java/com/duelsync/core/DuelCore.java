@@ -121,6 +121,8 @@ public final class DuelCore {
     private long reconnectAt;
     private int reconnectTries;
     private boolean queueAfterRejoin;
+    /** The last queue command was us leaving (dodging) a wrong match. */
+    private boolean dodging;
 
     /** Incoming invites: id -> challenger name. */
     private final Map<String, String> invites = new LinkedHashMap<>();
@@ -433,9 +435,11 @@ public final class DuelCore {
         if (state != State.QUEUEING || text == null) return;
         text = text.trim();
 
-        if (awaitingReport && reconnect == Reconnect.NONE && s.rateLimitPattern != null
+        // Only while dodging a wrong match: the server refused to let us leave that fast.
+        if (awaitingReport && dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
                 && !text.contains(": ") && s.rateLimitPattern.matcher(text).find()) {
-            p.note("Server says to slow down. Reconnecting and continuing...");
+            p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
+            dodging = false;
             awaitingReport = false;
             queueAfterRejoin = true;
             reconnectTries = 0;
@@ -525,10 +529,14 @@ public final class DuelCore {
 
     private void leaveNow() {
         pendingLeave = false;
-        queueNow();
+        queueNow(true);
     }
 
     private void queueNow() {
+        queueNow(false);
+    }
+
+    private void queueNow(boolean dodge) {
         inServer = false;
         lastTickSent = -1;
         lastCountdownSec = -1;
@@ -537,6 +545,7 @@ public final class DuelCore {
             return;
         }
         awaitingReport = true;
+        dodging = dodge;
         if (!p.runQueueCommand()) {
             p.error("You need to be on the server to queue.");
             cancel();
@@ -738,6 +747,7 @@ public final class DuelCore {
         refDeadlineAction = null;
         pingsLeft = 0;
         queueAfterRejoin = false;
+        dodging = false;
         clearTasks();
     }
 

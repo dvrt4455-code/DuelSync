@@ -12,7 +12,7 @@ Bob accepts                  -> both mods run /play duels_op_duel
      in sync                 -> "Matched with Bob!"
      out of sync             -> same mini server, different duel: leave at 2s and requeue
   still unconfirmed at 2s    -> leave and requeue anyway
-server says "slow down"      -> disconnect, reconnect, queue again and carry on
+dodging and server says "slow down" -> disconnect, reconnect, queue again and carry on
 ```
 
 The challenger's mod makes the decisions for that duel. The other mod reports what it sees.
@@ -53,7 +53,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `leaveFallbackSeconds` | `10` | Told to leave but no countdown appears: leave after this long |
 | `syncToleranceMs` | `500` | How close both players' countdowns must be to count as the same match |
 | `maxAttempts` | `15` | Give up after this many requeues |
-| `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that triggers a reconnect. Player chat (lines with `: `) is ignored |
+| `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
 | `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |
 | `rejoinQueueDelaySeconds` | `3` | Wait after rejoining before queueing again |
 
