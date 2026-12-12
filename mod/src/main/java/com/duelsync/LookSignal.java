@@ -28,6 +28,13 @@ public final class LookSignal {
         }
     }
 
+    /** Players removed from our world (network thread). */
+    public static void forget(int[] entityIds) {
+        synchronized (watcher) {
+            for (int id : entityIds) watcher.forget(id);
+        }
+    }
+
     /** A player's angle as sent by the server (network thread). */
     public static void observe(int entityId, int yaw, int pitch, long at) {
         boolean match;

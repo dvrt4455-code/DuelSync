@@ -89,6 +89,11 @@ public final class LookCode {
             return -1;
         }
 
+        /** This player left our world: forget what they showed. */
+        public void forget(int entityId) {
+            history.remove(entityId);
+        }
+
         /** New world: entity ids mean other players now. */
         public void clear() {
             history.clear();

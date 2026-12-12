@@ -8,6 +8,7 @@ import net.minecraft.network.play.server.S02PacketChat;
 import net.minecraft.network.play.server.S07PacketRespawn;
 import net.minecraft.network.play.server.S08PacketPlayerPosLook;
 import net.minecraft.network.play.server.S0CPacketSpawnPlayer;
+import net.minecraft.network.play.server.S13PacketDestroyEntities;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S45PacketTitle;
 
@@ -45,6 +46,9 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
                 double[] pos = doublesOf(msg, 3);
                 java.util.Set<?> relative = (java.util.Set<?>) firstOfType(msg, java.util.Set.class);
                 if (pos != null && (relative == null || relative.isEmpty())) EarlyLook.onSpawnPosition(pos[0], pos[1], pos[2]);
+            } else if (msg instanceof S13PacketDestroyEntities) {
+                int[] ids = (int[]) firstOfType(msg, int[].class);
+                if (ids != null) LookSignal.forget(ids);
             } else if (msg instanceof S0CPacketSpawnPlayer) {
                 // fields in order: entity id, uuid, x, y, z, yaw, pitch, ...
                 int[] ints = valuesOf(msg, int.class, 1);

@@ -170,6 +170,8 @@ public final class DuelCore {
     private int lookSeenSeq = -1;
     /** Which of the partner's codes we saw (sent with "seen", so the host knows which of its games it was). */
     private String lookSeenCode;
+    /** The partner told us they left this game (this try): nothing seen of them here counts any more. */
+    private int partnerLeftSeq = -1;
     /** The packet reader tells us when the server switches us to a new world; until then, lines are the old game's. */
     private boolean switchMarkers;
     private boolean awaitingSwitch;
@@ -581,7 +583,18 @@ public final class DuelCore {
             case "go":
                 if (fromOpponent && !host) {
                     int r = m.integer("round", round);
-                    if (r > round || state == State.PLAYING) newRoundLocal(r);
+                    if (r == round && state == State.PLAYING && spot == Spot.IN_GAME) {
+                        // Same round, yet the host is still matchmaking: it doesn't see this as our match
+                        // (e.g. we confirmed a sighting from before it left). Not matched; follow its order.
+                        dbg("Host is still matchmaking this round: our match didn't count");
+                        state = State.ACTIVE;
+                        seenReported = false;
+                        lookSeenSeq = -1;
+                        protectUntil = 0;
+                        lingerUntil = 0;
+                    } else if (r > round || state == State.PLAYING) {
+                        newRoundLocal(r);
+                    }
                     onGo(m.integer("based", -1), m.str("when"), m.str("then"), m.lng("delay", 0), m.str("reason"));
                 }
                 return;
@@ -601,16 +614,19 @@ public final class DuelCore {
                     pendingLeave = false;
                 }
                 return;
-            case "partner_left":
-                if (fromOpponent && !host && state == State.PLAYING && spot == Spot.IN_GAME && now <= protectUntil) {
+            case "partner_left": {
+                // "server" = the game they left (empty: the one we're in). With a slow relay this can be about
+                // an older game, so only act on it if it's about the server we're on now.
+                String left = m.str("server");
+                boolean aboutOurs = spot == Spot.IN_GAME && (left.isEmpty() || left.equals(landedServer));
+                if (!fromOpponent || host || !aboutOurs) return;
+                if (state == State.PLAYING && now <= protectUntil) {
                     partnerGoneAfterMatch();
                     return;
                 }
-                if (fromOpponent && !host && spot == Spot.IN_GAME && seenReported) {
-                    dbg(opponent + " left our game: not confirmed any more");
-                    seenReported = false;
-                }
+                if (state == State.ACTIVE) partnerLeftThisGame();
                 return;
+            }
 
             // ---- player -> host
             case "queued":
@@ -1224,7 +1240,17 @@ public final class DuelCore {
         spot = Spot.STANDBY;
     }
 
+    /** The partner left the game we're in (before any match): whatever we saw of them here is stale now. */
+    private void partnerLeftThisGame() {
+        if (partnerLeftSeq == seq) return;
+        partnerLeftSeq = seq;
+        dbg(opponent + " left our game: anything seen of them here no longer counts");
+        seenReported = false;
+        lookSeenSeq = -1;
+    }
+
     private boolean opponentConfirmed() {
+        if (partnerLeftSeq == seq && spot == Spot.IN_GAME) return false; // they're gone from this game
         if (seenReported) return true; // once we've seen them in this game, we never dodge it
         if (lookSeenSeq == seq && spot == Spot.IN_GAME) return true;
         if (worldReady && spot == Spot.IN_GAME && p.opponentPresent(opponent)) return true;
@@ -1504,17 +1530,15 @@ public final class DuelCore {
         Rec r = rec(key);
         if (seqNo > r.seq) {
             boolean wasInGame = r.landed;
+            String leftServer = r.server;
             r.reset(seqNo, standby);
             if (wasInGame && state == State.ACTIVE) {
                 if (r == theirs) {
                     mine.seen = false;
-                    if (spot == Spot.IN_GAME && seenReported) {
-                        dbg(opponent + " left our game: not confirmed any more");
-                        seenReported = false;
-                    }
+                    if (spot == Spot.IN_GAME && leftServer != null && leftServer.equals(landedServer)) partnerLeftThisGame();
                 } else {
                     theirs.seen = false;
-                    send(Msg.of("partner_left"));
+                    send(Msg.of("partner_left").put("server", leftServer == null ? "" : leftServer));
                 }
             }
         }
@@ -1666,6 +1690,10 @@ public final class DuelCore {
 
     public void onPartnerLook(int entityId, long arrivedAt, String code) {
         if (!switchMarkers || state != State.ACTIVE || spot != Spot.IN_GAME || awaitingSwitch || lookSeenSeq == seq) return;
+        if (partnerLeftSeq == seq) {
+            dbg("Ignored " + opponent + "'s head-angle signal: they already left this game");
+            return;
+        }
         lookSeenSeq = seq;
         lookSeenCode = code;
         dbg("Saw " + opponent + "'s head-angle signal (entity " + entityId + ", " + (arrivedAt - landedAt) + "ms after landing)");
