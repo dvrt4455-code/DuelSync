@@ -8,9 +8,12 @@ Challenge another DuelSync player. The mod queues you both and keeps requeueing 
 Bob accepts                  -> both mods run the mode's /play command
 "Sending you to mini183AK!"  -> both mods compare server names
   different servers          -> both leave at the 2s countdown mark and requeue
-  same server                -> each mod looks for the opponent IN its own game
-                                (scoreboard team / loaded players, like Duck Dueller)
-     opponent found          -> "Matched with Bob!"  (never leaves a game the opponent is in)
+  same server                -> each mod confirms the opponent is IN its own game:
+                                - secret sneak handshake: each mod sneaks a random short/long
+                                  pattern and watches the other players for the opponent's
+                                  (works even when the server hides names before the match)
+                                - or the opponent's name in the scoreboard / loaded players
+     opponent confirmed      -> "Matched with Bob!"  (never leaves a game the opponent is in)
      not found               -> backup: compare countdown timing; leave at 2s if it's another duel
 dodging and server says "Woah there, slow down!" -> disconnect, reconnect, queue again and carry on
 repeat mode                  -> when the game ends ("Accuracy" stats / "won the duel!"),
@@ -26,7 +29,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.2.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.3.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -42,6 +45,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `/ds cancel` / `/ds stop` | Cancel your duel, or stop repeat mode |
 | `/ds status` | Relay connection and duel status |
 | `/ds ping <player>` | Check that a player's DuelSync can be reached |
+| `/ds who` | Debug: every player name the mod can see in your game |
 
 ## If challenges don't arrive
 
@@ -64,6 +68,7 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `leaveAtSeconds` | `2` | Leave the wrong match at this countdown number (`-1` = right away) |
 | `leaveFallbackSeconds` | `10` | Told to leave but no countdown appears: leave after this long |
 | `syncToleranceMs2` | `800` | Backup check only: how close both players' countdowns must be |
+| `sneakSignal` | `true` | The sneak handshake. Your character briefly sneaks after landing in a game |
 | `maxAttempts` | `15` | Give up after this many requeues |
 | `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
 | `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |

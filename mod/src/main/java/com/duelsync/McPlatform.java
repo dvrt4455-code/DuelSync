@@ -68,6 +68,16 @@ public class McPlatform implements DuelCore.Platform {
     }
 
     @Override
+    public void setSignal(String pattern) {
+        SneakSignal.set(pattern);
+    }
+
+    @Override
+    public boolean sawSignal(String pattern) {
+        return SneakSignal.saw(pattern);
+    }
+
+    @Override
     public void invite(String id, String from, String mode, boolean repeat) {
         String line = EnumChatFormatting.GOLD + "" + EnumChatFormatting.STRIKETHROUGH + "-----------------------------------------------------";
         chat(new ChatComponentText(line));

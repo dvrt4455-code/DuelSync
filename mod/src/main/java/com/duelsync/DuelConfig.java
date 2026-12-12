@@ -96,6 +96,9 @@ public class DuelConfig {
                 "Seconds to wait after disconnecting before reconnecting.");
         core.rejoinQueueDelayMs = 1000L * c.getInt("rejoinQueueDelaySeconds", "duels", 3, 0, 60,
                 "Seconds to wait after rejoining before queueing again.");
+        core.sneakSignal = c.getBoolean("sneakSignal", "duels", true,
+                "Confirm the opponent with a secret sneak pattern before the match (works even when the server hides names). "
+                        + "Your character briefly sneaks a few times right after landing in a game.");
         core.maxAttempts = c.getInt("maxAttempts", "duels", 15, 1, 100,
                 "Give up after this many requeues.");
         core.syncToleranceMs = c.getInt("syncToleranceMs2", "duels", 800, 50, 3000,

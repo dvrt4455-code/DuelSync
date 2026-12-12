@@ -29,6 +29,10 @@ public final class DuelCore {
         boolean runQueueCommand(String command);
         /** Is this player in our current game (scoreboard team or loaded in the world)? */
         boolean opponentPresent(String name);
+        /** Sneak in this pattern (S = short, L = long), repeating; null = stop and let go of sneak. */
+        void setSignal(String pattern);
+        /** Has some other player in our world just sneaked in this pattern? */
+        boolean sawSignal(String pattern);
         void info(String text);
         void note(String text);   // less important, shown gray
         void error(String text);
@@ -56,6 +60,10 @@ public final class DuelCore {
         public long repeatDelayMs = 3_000;
         /** Wait this long after landing before trusting the scoreboard/world (old server's data is cleared). */
         public long presenceDelayMs = 1_500;
+        /** Sneak handshake: works even when the server hides real names before the match. */
+        public boolean sneakSignal = true;
+        public long signalStartDelayMs = 500;
+        public int signalLength = 3;
         public Pattern sendingPattern;
         public Pattern countdownPattern;
         public int leaveAtSeconds = 2;
@@ -100,6 +108,8 @@ public final class DuelCore {
     private String mode;
     private boolean repeat;
     private int round;
+    private String myPattern;
+    private String opponentPattern;
 
     // ---- outgoing challenge (host, before accept)
     private boolean delivered;
@@ -256,8 +266,12 @@ public final class DuelCore {
         }
 
         // Opponent visible in our game = definitely the right match.
-        if (state == State.QUEUEING && inServer && !seenReported && now - landedAt >= s.presenceDelayMs
-                && p.opponentPresent(opponent)) {
+        boolean signalWanted = s.sneakSignal && myPattern != null && state == State.QUEUEING && inServer
+                && now - landedAt >= s.signalStartDelayMs;
+        p.setSignal(signalWanted ? myPattern : null);
+
+        if (state == State.QUEUEING && inServer && !seenReported && now - landedAt >= s.signalStartDelayMs
+                && opponentConfirmed(now)) {
             reportSeen();
             if (state == State.IDLE) return;
         }
@@ -367,6 +381,7 @@ public final class DuelCore {
                     rttMs = -1;
                     round = 1;
                     roundFirstAttempt = 1;
+                    shareSignal();
                     startAttempt(1, 0, "");
                 } else if (!fromOpponent) {
                     // Accepted a challenge we no longer have.
@@ -421,6 +436,12 @@ public final class DuelCore {
             // ---- either -> host
             case "seen":
                 if (fromOpponent && host) refSeen();
+                return;
+            case "signal":
+                if (fromOpponent) {
+                    String pat = m.str("pattern");
+                    if (pat.matches("[SL]{2,12}")) opponentPattern = pat;
+                }
                 return;
             case "game_over":
                 if (fromOpponent && host) refGameOver();
@@ -509,6 +530,7 @@ public final class DuelCore {
         lastHeard = now;
         nextHeartbeat = now + s.heartbeatMs;
         send(Msg.of("accept"));
+        shareSignal();
         p.note("Accepted. Waiting for " + from + "...");
     }
 
@@ -603,6 +625,7 @@ public final class DuelCore {
                 landedAt = now();
                 landedServer = server;
                 seenReported = false;
+                shareSignal(); // again, in case the first one got lost
                 p.log("Landed on " + server + " (attempt " + attempt + ")");
                 if (host) refReport(meKey, attempt, server);
                 else send(Msg.of("report").put("attempt", attempt).put("server", server));
@@ -632,7 +655,7 @@ public final class DuelCore {
 
         int leaveAt = s.leaveAtSeconds;
         if (leaveAt >= 0 && sec <= leaveAt) {
-            if (p.opponentPresent(opponent)) {
+            if (opponentConfirmed(now)) {
                 // They're in this game with us: never dodge.
                 pendingLeave = false;
                 if (!seenReported) reportSeen();
@@ -691,12 +714,31 @@ public final class DuelCore {
 
     private void leaveNow() {
         pendingLeave = false;
-        if (inServer && p.opponentPresent(opponent)) {
+        if (inServer && opponentConfirmed(now())) {
             // Turns out they ARE in this game with us: stay.
             if (!seenReported) reportSeen();
             return;
         }
         queueNow(true);
+    }
+
+    /** Is the opponent in our game? Their name is here, or someone here did their secret sneak pattern. */
+    private boolean opponentConfirmed(long now) {
+        if (p.opponentPresent(opponent)) return true;
+        return s.sneakSignal && opponentPattern != null && p.sawSignal(opponentPattern);
+    }
+
+    private void shareSignal() {
+        if (!s.sneakSignal) return;
+        if (myPattern == null) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < s.signalLength; i++) sb.append(random.nextBoolean() ? 'S' : 'L');
+            // avoid all-short / all-long, which a random player could do by accident
+            if (sb.indexOf("S") < 0) sb.setCharAt(1, 'S');
+            if (sb.indexOf("L") < 0) sb.setCharAt(2, 'L');
+            myPattern = sb.toString();
+        }
+        send(Msg.of("signal").put("pattern", myPattern));
     }
 
     /** We can see the opponent in our game. */
@@ -968,6 +1010,8 @@ public final class DuelCore {
         seenReported = false;
         landedServer = null;
         nextRoundScheduled = false;
+        myPattern = null;
+        opponentPattern = null;
         roundFirstAttempt = 1;
         clearTasks();
     }

@@ -16,7 +16,7 @@ import java.util.List;
 
 /** Client-side command: /duelsync (alias /ds). */
 public class DuelSyncCommand extends CommandBase {
-    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping");
+    private static final List<String> SUBCOMMANDS = Arrays.asList("challenge", "accept", "decline", "cancel", "stop", "status", "ping", "who");
 
     @Override
     public String getCommandName() {
@@ -30,7 +30,7 @@ public class DuelSyncCommand extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/ds <challenge <player> [mode] [repeat] | accept [player] | decline [player] | cancel | status | ping <player>>";
+        return "/ds <challenge <player> [mode] [repeat] | accept [player] | decline [player] | cancel | status | ping <player> | who>";
     }
 
     @Override
@@ -87,6 +87,9 @@ public class DuelSyncCommand extends CommandBase {
                 out.note("You: " + DuelSync.playerName + " | relays connected: " + DuelSync.connectedRelays() + "/"
                         + DuelSync.relays.size() + " | channel: " + DuelSync.config.channel + " | v" + DuelSync.VERSION);
                 break;
+            case "who":
+                who(out);
+                break;
             case "ping":
                 if (arg == null) out.error("Usage: /ds ping <player>");
                 else m.ping(arg);
@@ -94,6 +97,33 @@ public class DuelSyncCommand extends CommandBase {
             default:
                 help(out);
         }
+    }
+
+    /** Debug: every name the mod can see in the current game. */
+    private void who(McPlatform out) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null) {
+            out.error("Not in a game.");
+            return;
+        }
+        List<String> world = new ArrayList<>();
+        for (net.minecraft.entity.player.EntityPlayer p : mc.theWorld.playerEntities) {
+            if (p != mc.thePlayer) world.add(p.getName() + (p.isSneaking() ? " (sneaking)" : ""));
+        }
+        out.info("Players loaded in your world: " + (world.isEmpty() ? "none" : String.join(", ", world)));
+        List<String> teams = new ArrayList<>();
+        for (net.minecraft.scoreboard.ScorePlayerTeam t : mc.theWorld.getScoreboard().getTeams()) {
+            for (String member : t.getMembershipCollection()) {
+                if (!member.equals(mc.thePlayer.getName())) teams.add(member);
+            }
+        }
+        out.info("Scoreboard team members: " + (teams.isEmpty() ? "none" : String.join(", ", teams)));
+        List<String> tab = new ArrayList<>();
+        NetHandlerPlayClient net = mc.getNetHandler();
+        if (net != null) {
+            for (NetworkPlayerInfo info : net.getPlayerInfoMap()) tab.add(info.getGameProfile().getName());
+        }
+        out.info("Tab list: " + (tab.isEmpty() ? "none" : String.join(", ", tab.subList(0, Math.min(tab.size(), 30)))));
     }
 
     private void help(McPlatform m) {
@@ -104,6 +134,7 @@ public class DuelSyncCommand extends CommandBase {
         m.info("/ds cancel (or stop) - cancel your duel / stop repeat mode");
         m.info("/ds status - relay connection and duel status");
         m.info("/ds ping <player> - check that a player's DuelSync can be reached");
+        m.info("/ds who - show every player name the mod can see in your game");
     }
 
     @Override
