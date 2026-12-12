@@ -134,8 +134,8 @@ public final class DuelCore {
         public long hubRequeueDelayMs = 2_500;
         public long rejoinQueueDelayMs = 3_000;
         public long rejoinTimeoutMs = 30_000;
-        /** Reconnects in a row without getting back into a game, before giving up (waits double each time). */
-        public int maxReconnectTries = 5;
+        /** Reconnects in a row before giving up; 0 = never give up (waits double each time, up to 60s). */
+        public int maxReconnectTries = 0;
         /** Print every check in chat (/ds debug). */
         public boolean debug = false;
     }
@@ -1674,7 +1674,7 @@ public final class DuelCore {
             case WAITING:
                 if (now >= reconnectAt) {
                     reconnectTries++;
-                    dbg("Reconnecting (try " + reconnectTries + " of " + s.maxReconnectTries + ")");
+                    dbg("Reconnecting (try " + reconnectTries + ")");
                     reconnect = Reconnect.CONNECTING;
                     reconnectAt = now + s.rejoinTimeoutMs;
                     p.reconnect();
@@ -1682,7 +1682,7 @@ public final class DuelCore {
                 break;
             case CONNECTING:
                 if (now >= reconnectAt) {
-                    if (reconnectTries >= s.maxReconnectTries) {
+                    if (s.maxReconnectTries > 0 && reconnectTries >= s.maxReconnectTries) {
                         reconnect = Reconnect.NONE;
                         queueAfterRejoin = false;
                         if (state != State.IDLE) endLocal("Couldn't reconnect to the server.", true);
@@ -1773,7 +1773,7 @@ public final class DuelCore {
             queueAfterRejoin = true; // already reconnecting: queue once we're back
             return;
         }
-        if (reconnectTries >= s.maxReconnectTries) {
+        if (s.maxReconnectTries > 0 && reconnectTries >= s.maxReconnectTries) {
             p.error("Can't stay on the server (dropped " + reconnectTries + " times in a row). Duel cancelled.");
             cancel();
             return;
