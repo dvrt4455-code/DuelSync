@@ -106,6 +106,8 @@ public final class DuelCore {
         public long leaveSafetyMs = 250;
         /** Host says "probably the same game" but nothing seen yet (e.g. one side still loading): wait until this close to the start. */
         public long lastChanceMs = 400;
+        /** The server refuses /play ("slow down") if the last one was this recent: leave via the hub instead. */
+        public long playCooldownMs = 4_500;
         public long leaveFallbackMs = 10_000;
         /** Give up after this many dodges in one round (0 = never give up). */
         public int maxAttempts = 0;
@@ -873,6 +875,10 @@ public final class DuelCore {
     private int armedSeq = -1;
     private long armedAt;
     private boolean armedToLobby;
+    /** Leaving with /hub only because /play would still be on cooldown (we queue again afterwards). */
+    private boolean armedViaHub;
+    /** When we last sent /play (the server refuses another one too soon). */
+    private long lastPlayAt = Long.MIN_VALUE / 2;
     private boolean noteShownForSeq;
 
     /**
@@ -907,15 +913,21 @@ public final class DuelCore {
             toLobby = false; // /play leaves at once; /hub might need a second try
             at = countdownZeroAt - s.lastChanceMs;
         }
-        if (armedSeq != seq || armedAt != at || armedToLobby != toLobby) {
+        // /play would be refused ("slow down") if our last one is too recent at that moment: leave via the hub
+        // straight away (a second earlier, in case it asks "Are you sure?") and queue again after the cooldown.
+        boolean viaHub = !toLobby && at - lastPlayAt < s.playCooldownMs;
+        if (viaHub) at = Math.min(at, countdownZeroAt - (s.leaveAtSeconds + 1) * 1000L - s.leaveSafetyMs);
+        if (armedSeq != seq || armedAt != at || armedToLobby != toLobby || armedViaHub != viaHub) {
             armedSeq = seq;
             armedAt = at;
             armedToLobby = toLobby;
-            String cmd = toLobby ? s.hubCommand : s.modes.getOrDefault(mode, s.modes.get(s.defaultMode));
+            armedViaHub = viaHub;
+            String cmd = toLobby || viaHub ? s.hubCommand : s.modes.getOrDefault(mode, s.modes.get(s.defaultMode));
+            if (viaHub) dbg("Last /play was " + (now - lastPlayAt) + "ms ago: leaving via " + s.hubCommand + " to avoid 'slow down'");
             dbg("Leave timer armed: " + cmd + " in " + (at - now) + "ms (game starts in " + (countdownZeroAt - now) + "ms)"
                     + (pendingLeave ? " [told to dodge]" : lastChance ? " [last chance: host says probably our game]" : " [not confirmed yet]"));
-            if (toLobby) hubPending = true;
-            p.armLeave(seq, at, cmd, toLobby);
+            if (toLobby || viaHub) hubPending = true;
+            p.armLeave(seq, at, cmd, toLobby || viaHub);
         }
     }
 
@@ -926,8 +938,24 @@ public final class DuelCore {
         armedSeq = -1;
         if (firedSeq != seq || spot != Spot.IN_GAME || state != State.ACTIVE) return;
         if (!pendingLeave) p.note("Couldn't confirm " + opponent + " before the countdown ended. Dodged.");
-        if (toLobby) goStandby(false);
-        else queueNow(true, false);
+        boolean viaHub = armedViaHub;
+        armedViaHub = false;
+        if (viaHub && !pendingToLobby) {
+            // left through the hub only to dodge the /play cooldown: queue again once it's over
+            queueNow(true, false);
+            hubPending = true;
+            final int at = seq;
+            long wait = Math.max(500, lastPlayAt + s.playCooldownMs - now());
+            dbg("Left via the hub; queueing again in " + wait + "ms (after the /play cooldown)");
+            schedule(wait, () -> {
+                if (seq == at && spot == Spot.QUEUED) queueIfActive();
+            });
+        } else if (toLobby) {
+            goStandby(false);
+        } else {
+            lastPlayAt = firedAt;
+            queueNow(true, false);
+        }
     }
 
     private void landed(String server) {
@@ -1012,6 +1040,7 @@ public final class DuelCore {
             return;
         }
         dbg("Queue: " + s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)) + " (#" + seq + ")");
+        lastPlayAt = now();
         if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) notConnected();
     }
 
@@ -1515,6 +1544,7 @@ public final class DuelCore {
     /** Run the queue command for the current #seq (already announced to the host). */
     private void queueIfActive() {
         if (state != State.ACTIVE || spot != Spot.QUEUED) return;
+        lastPlayAt = now();
         if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) notConnected();
     }
 
