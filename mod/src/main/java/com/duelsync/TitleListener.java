@@ -30,7 +30,8 @@ public class TitleListener extends ChannelInboundHandlerAdapter {
             }
             if (text != null) {
                 final String clean = ClientEvents.clean(text);
-                Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onGameText(clean));
+                final long arrivedAt = System.currentTimeMillis(); // before the game gets to it
+                Minecraft.getMinecraft().addScheduledTask((Runnable) () -> DuelSync.core.onGameText(clean, arrivedAt));
             }
         } catch (Throwable t) {
             DuelSync.LOG.warn("Packet reader error: {}", t.toString());

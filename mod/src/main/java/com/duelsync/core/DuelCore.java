@@ -81,7 +81,7 @@ public final class DuelCore {
         /** Landed with no countdown for this long = alone in an empty game. */
         public long openCheckMs = 600;
         /** Countdown started but the opponent isn't with us within this long = wrong game. */
-        public long landGraceMs = 1_200;
+        public long landGraceMs = 2_200;
         public long syncLeadMs = 250;
 
         public Pattern gameEndPattern;
@@ -147,6 +147,7 @@ public final class DuelCore {
     private int seq;                  // how many times we've queued/left this duel
     private long landedAt;
     private String landedServer;
+    private boolean worldReady;
     private boolean pendingLeave;
     private boolean pendingToLobby;
     private int lastTickSent = -1;
@@ -181,6 +182,7 @@ public final class DuelCore {
         int commandedSeq = -1;
         long commandedAt;
         boolean held;
+        long readyAt = -1;
 
         void reset(int newSeq, boolean nowStandby) {
             seq = newSeq;
@@ -193,6 +195,7 @@ public final class DuelCore {
             seen = false;
             commandedSeq = -1;
             held = false;
+            readyAt = -1;
         }
     }
     private final Rec mine = new Rec();
@@ -536,7 +539,8 @@ public final class DuelCore {
                 return;
             case "tick":
                 if (fromOpponent && host) {
-                    long seenAt = now - (rttMs > 0 ? rttMs / 2 : 0); // remove the relay delay
+                    // remove the relay delay, and how long their game sat on the line before reading it
+                    long seenAt = now - (rttMs > 0 ? rttMs / 2 : 0) - Math.max(0, m.lng("late", 0));
                     refTick(fromKey, m.integer("seq", -1), m.integer("sec", -1), seenAt);
                 }
                 return;
@@ -545,6 +549,9 @@ public final class DuelCore {
                 return;
             case "seen":
                 if (fromOpponent && host) refSeen(fromKey, m.integer("seq", -1));
+                return;
+            case "ready":
+                if (fromOpponent && host) refReady(fromKey, m.integer("seq", -1));
                 return;
             case "game_over":
                 if (fromOpponent && host) refGameOver();
@@ -680,6 +687,14 @@ public final class DuelCore {
 
     /** Every chat / action bar / title line, with formatting codes already removed. */
     public void onGameText(String text) {
+        onGameText(text, now());
+    }
+
+    /**
+     * @param arrivedAt when the line came off the network (before the game got to it: a game that's
+     *                  busy loading a world can process lines late, which would skew countdown timing)
+     */
+    public void onGameText(String text, long arrivedAt) {
         if (text == null) return;
         text = text.trim();
         if (text.isEmpty()) return;
@@ -728,14 +743,15 @@ public final class DuelCore {
             return;
         }
         long now = now();
+        long seenAt = Math.min(arrivedAt, now);
         lastCountdownSec = sec;
-        lastCountdownAt = now;
+        lastCountdownAt = seenAt;
 
         if (sec != lastTickSent) {
-            if (lastTickSent < 0) dbg("Countdown seen: " + sec);
+            if (lastTickSent < 0) dbg("Countdown seen: " + sec + (now - seenAt > 200 ? " (game was busy for " + (now - seenAt) + "ms)" : ""));
             lastTickSent = sec;
-            if (host) refTick(meKey, seq, sec, now);
-            else send(Msg.of("tick").put("seq", seq).put("sec", sec));
+            if (host) refTick(meKey, seq, sec, seenAt);
+            else send(Msg.of("tick").put("seq", seq).put("sec", sec).put("late", now - seenAt));
             if (state != State.ACTIVE || spot != Spot.IN_GAME) return; // decided by that tick
         }
 
@@ -765,6 +781,7 @@ public final class DuelCore {
         spot = Spot.IN_GAME;
         landedAt = now();
         landedServer = server;
+        worldReady = false;
         seenReported = false;
         mapReported = false;
         lastTickSent = -1;
@@ -1093,7 +1110,9 @@ public final class DuelCore {
     }
 
     private boolean isAlone(Rec r, long now) {
-        return r.landed && r.countdownAt < 0 && now - r.landedAt >= s.openCheckMs;
+        // Loaded into the game (or a while since being sent, if the load wasn't noticed) and no countdown.
+        long since = r.readyAt >= 0 ? r.readyAt : (now - r.landedAt > 6_000 ? r.landedAt + 6_000 : -1);
+        return r.landed && r.countdownAt < 0 && since >= 0 && now - since >= s.openCheckMs;
     }
 
     /** X has a countdown going (someone joined X's game). If it's clearly not the partner, X dodges. */
@@ -1183,6 +1202,12 @@ public final class DuelCore {
         r.map = map;
     }
 
+    private void refReady(String key, int seqNo) {
+        Rec r = recFor(key, seqNo);
+        if (r == null || r.readyAt >= 0) return;
+        r.readyAt = now();
+    }
+
     private void refSeen(String key, int seqNo) {
         Rec r = recFor(key, seqNo);
         if (r == null) return;
@@ -1248,6 +1273,18 @@ public final class DuelCore {
                 break;
             default:
         }
+    }
+
+    /**
+     * Call when a new world has loaded (we're actually in the game now, not just being sent there).
+     * Until then we don't count as "alone in an empty game" (slow loading would fool that).
+     */
+    public void onWorldLoaded() {
+        if (state != State.ACTIVE || spot != Spot.IN_GAME || worldReady) return;
+        worldReady = true;
+        dbg("World loaded (" + (now() - landedAt) + "ms after being sent)");
+        if (host) refReady(meKey, seq);
+        else send(Msg.of("ready").put("seq", seq));
     }
 
     /** Call when the player has (re)joined a server and is in the world. */

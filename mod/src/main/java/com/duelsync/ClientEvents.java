@@ -9,6 +9,7 @@ import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 
 public class ClientEvents {
     private boolean wasInWorld;
+    private Object lastWorld;
     private Boolean shownConnected; // what we last told the player about the relay
     private long relayDownSince = System.currentTimeMillis();
 
@@ -27,6 +28,8 @@ public class ClientEvents {
         }
 
         if (inWorld) ensureReader(mc);
+        if (inWorld && mc.theWorld != lastWorld) DuelSync.core.onWorldLoaded(); // sent to a new game: it's loaded now
+        lastWorld = mc.theWorld;
         if (inWorld && !wasInWorld) DuelSync.core.onJoinedServer();
         wasInWorld = inWorld;
         DuelSync.core.tick();
