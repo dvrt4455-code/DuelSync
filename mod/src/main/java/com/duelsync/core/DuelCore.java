@@ -260,10 +260,20 @@ public final class DuelCore {
         return state == State.IDLE;
     }
 
-    /** Finding a match or playing one (not just an invite waiting). */
+    /**
+     * Finding a match or playing one (not just an invite waiting). Stays true for a while after a
+     * match is confirmed, until the game has started, so a duels bot doesn't dodge the real match.
+     */
     public boolean isBusy() {
-        return state == State.ACTIVE || state == State.PLAYING;
+        return state == State.ACTIVE || state == State.PLAYING || now() < protectUntil;
     }
+
+    /** After a match: keep "busy" through the countdown, and keep doing the move so the partner can confirm too. */
+    private long protectUntil;
+    private long lingerUntil;
+    private String lingerCode;
+    static final long PROTECT_MS = 12_000;
+    static final long LINGER_MS = 4_000;
 
     public boolean isReconnecting() {
         return reconnect != Reconnect.NONE;
@@ -318,7 +328,9 @@ public final class DuelCore {
 
         // handshake move while we're in a game during matchmaking
         boolean signalWanted = s.sneakSignal && myCode != null && state == State.ACTIVE && spot == Spot.IN_GAME;
-        p.setSignal(signalWanted ? myCode : null);
+        if (signalWanted) p.setSignal(myCode);
+        else if (s.sneakSignal && lingerCode != null && now < lingerUntil) p.setSignal(lingerCode); // let the partner confirm too
+        else p.setSignal(null);
 
         if (state == State.ACTIVE && spot == Spot.IN_GAME) {
             if (!seenReported && opponentConfirmed()) {
@@ -622,6 +634,8 @@ public final class DuelCore {
             return;
         }
         send(Msg.of("cancel"));
+        protectUntil = 0;
+        lingerUntil = 0;
         endLocal(repeat && round > 1 ? "Stopped after " + round + " rounds." : "Duel cancelled.", false);
     }
 
@@ -853,6 +867,10 @@ public final class DuelCore {
 
     private void onMatched(String server) {
         if (state != State.ACTIVE) return;
+        long now = now();
+        protectUntil = now + PROTECT_MS;
+        lingerUntil = now + LINGER_MS;
+        lingerCode = myCode;
         String opp = opponent;
         if (repeat) {
             state = State.PLAYING;
@@ -876,6 +894,9 @@ public final class DuelCore {
     }
 
     private void beginActive(long now) {
+        protectUntil = 0;
+        lingerUntil = 0;
+        lingerCode = null;
         state = State.ACTIVE;
         lastHeard = now;
         nextHeartbeat = now + s.heartbeatMs;
