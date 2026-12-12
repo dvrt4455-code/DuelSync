@@ -1,87 +1,65 @@
 # DuelSync (Minecraft 1.8.9 Forge)
 
 Challenge another DuelSync player. The mod queues you both and keeps requeueing until you land in the same duel.
+**No server to host:** the mods talk to each other through a free public relay (MQTT).
 
 ```
-/ds challenge Bob          -> Bob gets [ACCEPT] [DECLINE] in chat
-Bob accepts                -> both mods run /play duels_op_duel
-"Sending you to mini183AK!" -> each mod reports the server name to the backend
-  different servers         -> both leave (at the 2s countdown mark) and requeue
-  same server               -> each mod reports the countdown (5, 4, 3...)
-     countdowns in sync     -> "Matched with Bob!"
-     out of sync            -> same mini server but a different duel: leave at 2s and requeue
-  still unconfirmed at 2s   -> leave and requeue anyway
+/ds challenge Bob            -> Bob gets [ACCEPT] [DECLINE] in chat
+Bob accepts                  -> both mods run /play duels_op_duel
+"Sending you to mini183AK!"  -> both mods compare server names
+  different servers          -> both leave at the 2s countdown mark and requeue
+  same server                -> both compare "The game starts in 4 seconds!" timing
+     in sync                 -> "Matched with Bob!"
+     out of sync             -> same mini server, different duel: leave at 2s and requeue
+  still unconfirmed at 2s    -> leave and requeue anyway
 ```
 
-## Folders
+The challenger's mod makes the decisions for that duel. The other mod reports what it sees.
 
-- `mod/` — the Forge mod (Java)
-- `backend/` — the small server every mod connects to (Node.js, no packages needed)
-
-## 1. Run the backend
-
-You need Node.js 18 or newer on a machine everyone can reach (a VPS, or the same box as your Minecraft server).
-
-```
-cd backend
-node server.js
-```
-
-It listens on TCP port **25600**. Open that port in your firewall. Settings are environment variables:
-
-| Variable | Default | What it does |
-|---|---|---|
-| `PORT` | 25600 | Port to listen on |
-| `MAX_ATTEMPTS` | 15 | Give up after this many requeues |
-| `REQUEUE_DELAY_MS` | 2500 | Wait before requeueing when not in a match yet |
-| `REPORT_WINDOW_MS` | 10000 | After one player lands, how long to wait for the other |
-| `SYNC_TOLERANCE_MS` | 400 | Max gap between both players seeing the same countdown number |
-| `VERIFY_TIMEOUT_MS` | 20000 | Same server, but no countdown seen. If **neither** player sees one, the match is accepted on server name alone |
-| `ALLOW_OFFLINE` | off | Skip the Mojang account check. **Testing only** |
-
-Accounts are verified with Mojang the same way an online-mode server does it, so nobody can pretend to be someone else. The player's login token never leaves their PC.
-
-Self-test: `node test.js` (simulates two players).
-
-## 2. Build the mod
-
-**Easiest (no setup):** push this folder to a GitHub repo. The included GitHub Action builds the jar. Download it from the run's *Artifacts* (`duelsync-jar`).
-
-**On your PC:** install JDK 17 and JDK 8 ([Adoptium](https://adoptium.net/temurin/releases)), then:
+## Build
 
 ```
 cd mod
-gradlew build        (Windows)
-./gradlew build      (Mac/Linux)
+./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-1.0.0.jar`. Ignore any jars in other folders.
+The jar is `mod/build/libs/duelsync-2.0.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
-To test in a dev client: open `mod/` in IntelliJ (Gradle JVM = 17, project SDK = 8) and run *Minecraft Client*. DevAuth is included, so you can log in with a real account.
+Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
-## 3. Configure the mod
+## Use
 
-After the first launch, edit `.minecraft/config/duelsync.cfg`:
-
-- `host` / `port` — your backend's address (default `127.0.0.1:25600`)
-- `queueCommand` — default `/play duels_op_duel`
-- `sendingPattern` — regex for "Sending you to X!"
-- `countdownPattern` — regex for the countdown, checked in chat, the action bar and on-screen titles. The default handles `The game starts in 5 seconds!`, `Starting in 3s`, and a title that is just `5`
-- `leaveAtSeconds` — leave the wrong match at this countdown number (default `2`, `-1` = leave right away)
-- `leaveFallbackSeconds` — if told to leave but no countdown appears (still waiting for an opponent), leave after this long (default `10`)
-
-## Commands
+Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 
 | Command | |
 |---|---|
 | `/ds challenge <player>` | Challenge someone (tab-completes names) |
-| `/ds accept [player]` | Accept (latest invite if no name). Or click [ACCEPT] |
+| `/ds accept [player]` | Accept (latest invite if no name), or click [ACCEPT] |
 | `/ds decline [player]` | Decline |
 | `/ds cancel` | Cancel your duel |
-| `/ds status` | Connection and duel status |
+| `/ds status` | Relay connection and duel status |
 
-## Limits worth knowing
+## Settings (`.minecraft/config/duelsync.cfg`)
 
-- The countdown check compares *when* both players see the same number. Two separate duels on the same mini server that happen to start within ~0.4s of each other would look the same. Lower `SYNC_TOLERANCE_MS` if that happens, but keep it above normal ping differences.
-- If your countdown is only on the scoreboard sidebar, it isn't detected. Tell me and I'll add it.
-- The mod only runs `queueCommand`. The backend can't make it run anything else.
+| Setting | Default | |
+|---|---|---|
+| `relayHost` / `relayPort` | `broker.hivemq.com` / `1883` | Public relay. If it's ever down, `broker.emqx.io` also works. Everyone must use the same one |
+| `channel` | `duelsync-v1` | Change it to something unique for your server (e.g. `myserver-duels-8231`) and give everyone the same value |
+| `queueCommand` | `/play duels_op_duel` | |
+| `sendingPattern` | matches `Sending you to X!` | Regex, group 1 = server name |
+| `countdownPattern` | matches `The game starts in 4 seconds!` | Checked in chat, action bar and titles. Group 1 = seconds |
+| `leaveAtSeconds` | `2` | Leave the wrong match at this countdown number (`-1` = right away) |
+| `leaveFallbackSeconds` | `10` | Told to leave but no countdown appears: leave after this long |
+| `syncToleranceMs` | `500` | How close both players' countdowns must be to count as the same match |
+| `maxAttempts` | `15` | Give up after this many requeues |
+
+## Good to know
+
+- The relay is public and free, run by someone else. It can be slow or go down, and anyone who knows your channel name and the message format could send fake messages. The worst a fake message can do is show a fake invite or make you requeue: the mod only ever runs `queueCommand`.
+- The countdown check accounts for relay delay by measuring the round trip between the two mods.
+- Two separate duels on the same mini server that start within `syncToleranceMs` of each other would look like one match.
+
+## Code
+
+- `mod/src/main/java/com/duelsync/core/`: duel logic and a tiny MQTT client, plain Java with no Minecraft code
+- `mod/src/main/java/com/duelsync/`: Minecraft glue (commands, chat/title hooks, config)

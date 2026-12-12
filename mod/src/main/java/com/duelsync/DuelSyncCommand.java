@@ -1,5 +1,6 @@
 package com.duelsync;
 
+import com.duelsync.core.DuelCore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.network.NetworkPlayerInfo;
@@ -44,9 +45,10 @@ public class DuelSyncCommand extends CommandBase {
 
     @Override
     public void processCommand(ICommandSender sender, String[] args) throws CommandException {
-        DuelManager m = DuelSync.manager;
+        DuelCore m = DuelSync.core;
+        McPlatform out = new McPlatform();
         if (args.length == 0) {
-            help(m);
+            help(out);
             return;
         }
         String sub = args[0].toLowerCase();
@@ -55,7 +57,7 @@ public class DuelSyncCommand extends CommandBase {
             case "challenge":
             case "c":
                 if (arg == null) {
-                    m.error("Usage: /ds challenge <player>");
+                    out.error("Usage: /ds challenge <player>");
                 } else {
                     m.challenge(arg);
                 }
@@ -72,19 +74,19 @@ public class DuelSyncCommand extends CommandBase {
                 m.cancel();
                 break;
             case "status":
-                m.status();
+                for (String line : m.status()) out.info(line);
                 break;
             default:
-                help(m);
+                help(out);
         }
     }
 
-    private void help(DuelManager m) {
+    private void help(McPlatform m) {
         m.info("/ds challenge <player> - challenge a player who has DuelSync");
         m.info("/ds accept [player] - accept an invite (latest if no name)");
         m.info("/ds decline [player] - decline an invite");
         m.info("/ds cancel - cancel your current duel");
-        m.info("/ds status - connection and duel status");
+        m.info("/ds status - relay connection and duel status");
     }
 
     @Override
