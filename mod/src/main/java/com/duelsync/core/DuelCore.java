@@ -125,6 +125,8 @@ public final class DuelCore {
         public long heartbeatMs = 15_000;
         /** "Slow down" style server message. Player chat lines are ignored. */
         public Pattern rateLimitPattern;
+        /** The server couldn't send us where it wanted (e.g. back to our old game after a reconnect) and put us in a lobby. */
+        public Pattern lobbyFallbackPattern = Pattern.compile("(?i)couldn'?t connect you to that server|put in the .*lobby");
         public long reconnectDelayMs = 5_000;
         /** What to do when the server says "slow down" while dodging: "hub" (leave via the hub) or "reconnect". */
         public String slowDownAction = "hub";
@@ -840,6 +842,27 @@ public final class DuelCore {
             return;
         }
         if (state != State.ACTIVE) return;
+
+        // "Couldn't connect you to that server, so you were put in the Duels lobby!": we're in a lobby, not
+        // disconnected and not in a game. Queue again in a moment (a reconnect here would only repeat it).
+        if (s.lobbyFallbackPattern != null && !isPlayerChat(text) && s.lobbyFallbackPattern.matcher(text).find()) {
+            outOfGame = true;
+            hubDodgeAt = -1;
+            dodging = false;
+            if (spot == Spot.STANDBY) {
+                dbg("Put in a lobby by the server; we're waiting there anyway");
+                return;
+            }
+            dbg("Put in a lobby by the server (couldn't connect us): queueing again in 3s");
+            p.note("The server put us in the lobby. Queueing again in a few seconds...");
+            if (spot == Spot.IN_GAME) queueNow(true, false); // we're not in that game any more
+            clearTasks();
+            final int at = seq;
+            schedule(3_000, () -> {
+                if (seq == at && spot == Spot.QUEUED) queueIfActive();
+            });
+            return;
+        }
 
         // We tried leaving through the hub and the server said "slow down" to that too: disconnect instead.
         // Already out of the game (in the hub/lobby) and told to slow down: just wait and queue again.

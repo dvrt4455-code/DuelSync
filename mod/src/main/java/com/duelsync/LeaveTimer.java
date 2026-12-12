@@ -50,9 +50,10 @@ public final class LeaveTimer {
         Minecraft mc = Minecraft.getMinecraft();
         final long firedAt = System.currentTimeMillis();
         try {
-            if (mc.getNetHandler() != null) {
+            net.minecraft.network.NetworkManager net = McPlatform.connection();
+            if (net != null && net.isChannelOpen()) {
                 // Straight onto the network (thread-safe), not through the busy main thread.
-                mc.getNetHandler().addToSendQueue(new C01PacketChatMessage(command));
+                net.sendPacket(new C01PacketChatMessage(command));
                 DebugLog.write("Leave timer sent " + command);
             } else {
                 DebugLog.write("Leave timer fired but not connected");

@@ -71,7 +71,6 @@ public final class EarlyLook {
     }
 
     private static NetworkManager network() {
-        Minecraft mc = Minecraft.getMinecraft();
-        return mc.getNetHandler() == null ? null : mc.getNetHandler().getNetworkManager();
+        return McPlatform.connection();
     }
 }

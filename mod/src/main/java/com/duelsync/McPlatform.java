@@ -28,10 +28,38 @@ public class McPlatform implements DuelCore.Platform {
 
     @Override
     public boolean runQueueCommand(String command) {
-        DebugLog.write("Command: " + command + (mc.thePlayer == null ? " (not on a server!)" : ""));
-        if (mc.thePlayer == null || command == null) return false;
-        mc.thePlayer.sendChatMessage(command);
-        return true;
+        if (command == null) return false;
+        if (mc.thePlayer != null) {
+            DebugLog.write("Command: " + command);
+            mc.thePlayer.sendChatMessage(command);
+            return true;
+        }
+        // No player right now: that also happens for a moment while the server moves us to another world.
+        // Only "not on a server" if the connection itself is gone.
+        net.minecraft.network.NetworkManager net = connection();
+        if (net != null && net.isChannelOpen()) {
+            DebugLog.write("Command: " + command + " (still loading the world; sent straight to the server)");
+            net.sendPacket(new net.minecraft.network.play.client.C01PacketChatMessage(command));
+            return true;
+        }
+        DebugLog.write("Command: " + command + " (not on a server!)");
+        return false;
+    }
+
+    /** The game's connection to the server (found by type, so it works with any mappings), or null. */
+    static net.minecraft.network.NetworkManager connection() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.getNetHandler() != null) return mc.getNetHandler().getNetworkManager();
+        try {
+            for (java.lang.reflect.Field f : Minecraft.class.getDeclaredFields()) {
+                if (f.getType() == net.minecraft.network.NetworkManager.class) {
+                    f.setAccessible(true);
+                    return (net.minecraft.network.NetworkManager) f.get(mc);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /**
