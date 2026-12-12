@@ -33,6 +33,11 @@ public class McPlatform implements DuelCore.Platform {
         return true;
     }
 
+    @Override
+    public void sendChat(String message) {
+        if (mc.thePlayer != null) mc.thePlayer.sendChatMessage(message);
+    }
+
     /**
      * Players in our game are loaded in our world and/or listed in a scoreboard team
      * (pre-game duels put both players in a hidden team, which is what Duck Dueller reads too).

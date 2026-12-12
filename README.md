@@ -8,8 +8,11 @@ Challenge another DuelSync player. The mod queues you both and keeps requeueing 
 Bob accepts      -> both mods queue at the same moment (relay delay measured)
 
 Each time you land in a game, the mods work out where everyone is:
-  - both in the SAME game          -> confirmed by a secret handshake move (jump + 2-3 shift taps
-                                      + 1-2 swings, random per duel), or by name if visible
+  - both in the SAME game          -> confirmed by the chat handshake: each mod says "gl <secret
+                                      number>" right after landing (pre-game chat only reaches
+                                      players in the same game; these lines are hidden from you),
+                                      or the handshake move (jump + shift taps + swings), or names
+  - same server, different games   -> chat works for both but neither sees the other's number
                                       -> "Matched with Bob!"  (a confirmed game is never dodged)
   - you're in a random's game      -> countdown started but your partner isn't with you
                                       (different server / map / no countdown for them) -> dodge at 2s
@@ -30,7 +33,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.6.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.7.0.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -71,7 +74,8 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `syncToleranceMs2` | `800` | Backup check only: how close both players' countdowns must be |
 | `handshakeMove` | `true` | The handshake move. Your character jumps, taps shift and swings for about a second after landing |
 | `mapCheck` / `mapPattern` | `true` / `Map: (.+)` | Read the map from the sidebar; different maps = dodge |
-| `maxTries` | `30` | Give up after this many dodges in one round |
+| `maxTriesPerRound` | `0` | 0 = keep trying until you're in a match together |
+| `chatHandshake` / `chatGreeting` | `true` / `gl` | The chat handshake |
 | `strategy` | `hybrid` | `hybrid` = start together, then hold/join open games; `opener` = challenger opens first |
 | `followerWait2` | `hub` | Where the follower waits after a dodge: `hub`, `reconnect`, or `none` (requeue right away) |
 | `hubCommand` | `/hub` | |

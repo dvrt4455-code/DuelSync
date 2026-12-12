@@ -107,9 +107,19 @@ public class DuelConfig {
                 "Compare map names from the scoreboard sidebar: different maps = different matches, so dodge.");
         mapPattern = compile(c.getString("mapPattern", "duels", DEFAULT_MAP,
                 "Regex for the map line in the scoreboard sidebar. Group 1 = map name."), DEFAULT_MAP);
-        if (c.hasCategory("duels")) c.getCategory("duels").remove("maxAttempts");
-        core.maxAttempts = c.getInt("maxTries", "duels", 25, 1, 200,
-                "Give up after this many dodges in one round.");
+        if (c.hasCategory("duels")) {
+            c.getCategory("duels").remove("maxAttempts");
+            c.getCategory("duels").remove("maxTries");
+        }
+        core.maxAttempts = c.getInt("maxTriesPerRound", "duels", 0, 0, 10000,
+                "Give up after this many dodges in one round. 0 = keep trying until you're in a match together.");
+        core.chatHandshake = c.getBoolean("chatHandshake", "duels", true,
+                "Right after landing, say '<greeting> <secret number>' in the pre-game chat. Only players in the same "
+                        + "game see pre-game chat, so if your partner's number shows up, they're in your game. "
+                        + "These lines are hidden from both of your chats.");
+        core.chatGreeting = c.getString("chatGreeting", "duels", "gl",
+                "Word used in the chat handshake (letters only).");
+        if (!core.chatGreeting.matches("[A-Za-z]{1,10}")) core.chatGreeting = "gl";
         core.strategy = c.getString("strategy", "duels", "hybrid",
                 "hybrid = one player opens a game and holds it, the other joins it (best when players wait in open games). "
                         + "together = both always queue at the same moment.",

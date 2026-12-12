@@ -12,7 +12,9 @@ public class ClientEvents {
     @SubscribeEvent
     public void onChat(ClientChatReceivedEvent event) {
         if (event.message == null) return;
-        DuelSync.core.onGameText(clean(event.message.getUnformattedText()));
+        String text = clean(event.message.getUnformattedText());
+        DuelSync.core.onGameText(text);
+        if (DuelSync.core.shouldHide(text)) event.setCanceled(true); // handshake line: don't show it
     }
 
     private boolean wasInWorld;
