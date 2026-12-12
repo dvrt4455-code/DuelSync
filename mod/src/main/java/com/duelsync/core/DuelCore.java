@@ -134,7 +134,7 @@ public final class DuelCore {
         public long hubRequeueDelayMs = 2_500;
         public long rejoinQueueDelayMs = 3_000;
         public long rejoinTimeoutMs = 30_000;
-        /** Reconnects in a row before giving up; 0 = never give up (waits double each time, up to 60s). */
+        /** Reconnects in a row before giving up; 0 = never give up. */
         public int maxReconnectTries = 0;
         /** Print every check in chat (/ds debug). */
         public boolean debug = false;
@@ -1786,10 +1786,9 @@ public final class DuelCore {
         reconnectAt = now() + wait;
     }
 
-    /** 5s, 10s, 20s, 40s, then 60s: don't hammer a server that keeps dropping us. */
+    /** Always the same wait between reconnects (reconnectWaitSeconds, default 5s). */
     private long reconnectBackoff() {
-        long wait = s.reconnectDelayMs << Math.min(reconnectTries, 4);
-        return Math.min(60_000, wait);
+        return s.reconnectDelayMs;
     }
 
     // =====================================================================================
