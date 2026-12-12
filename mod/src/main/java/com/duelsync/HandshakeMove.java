@@ -29,6 +29,7 @@ public final class HandshakeMove {
 
     private static final class Watch {
         final Handshake.Reader reader = new Handshake.Reader();
+        final long firstSeen = System.currentTimeMillis();
         boolean swinging;
         int swingProgress;
     }

@@ -832,8 +832,9 @@ public final class DuelCore {
     private void updateLeaveTimer(long now) {
         boolean inPlay = state == State.ACTIVE && spot == Spot.IN_GAME;
         boolean confirmed = inPlay && opponentConfirmed();
-        // A "hold" (same server + map, countdowns together) only keeps us here if we've also seen some of the
-        // partner's move in this game: two different games can match on server, map and timing.
+        // A "hold" (same server + map, countdowns together) only keeps us here if we can also SEE someone in our
+        // game doing part of the move: two different games can match on server, map and timing, and if nobody
+        // is visible we can't tell, so we dodge rather than risk getting stuck with a random player.
         boolean held = holdSeq == seq && worldReady && p.sawActivity(Math.max(landedAt, worldReadyAt));
         boolean want = inPlay && countdownZeroAt > 0 && !confirmed && (pendingLeave || !held);
         if (!want) {
@@ -1180,10 +1181,13 @@ public final class DuelCore {
 
         // --- probably the same game (same server + map, countdowns started together): hold, don't dodge
         boolean mapsOk = mine.map != null && theirs.map != null && mine.map.equalsIgnoreCase(theirs.map);
-        if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mapsOk && !mine.held) {
+        if (mine.landed && theirs.landed && mine.server.equals(theirs.server) && mapsOk && !mine.held
+                && mine.countdownAt >= 0 && theirs.countdownAt >= 0) {
+            // Countdown timing only counts against a hold when both sides have live (not held-back) numbers.
             Long gap = commonTickGap(mine, theirs);
-            if (gap != null && gap <= 250) {
-                dbg("Decision: hold (same server and map, countdowns " + gap + "ms apart)");
+            if (gap == null || gap <= 250) {
+                dbg("Decision: hold (same server and map, both countdowns running"
+                        + (gap == null ? "" : ", " + gap + "ms apart") + ")");
                 mine.held = true;
                 holdSeq = seq;
                 if (pendingLeave) dbg("Hold: cancelling the earlier dodge order");
