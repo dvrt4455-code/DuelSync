@@ -19,7 +19,7 @@ Each time you land in a game, the mods work out where everyone is:
   - both alone in different games  -> the one who landed later leaves to find the other
   - follower dodged                -> waits in /hub (followerWait=hub) until the opener holds an
                                       open game, so only one of you is searching at a time
-dodging and the server says "Woah there, slow down!" -> disconnect, reconnect, carry on
+dodging and the server says "Woah there, slow down!" -> leave through /hub, queue again (slowDownAction=reconnect to disconnect instead)
 repeat mode      -> when the game ends, the next round starts automatically. /ds stop to end.
 ```
 
@@ -32,7 +32,7 @@ cd mod
 ./gradlew build          (gradlew build on Windows)
 ```
 
-The jar is `mod/build/libs/duelsync-2.10.4.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
+The jar is `mod/build/libs/duelsync-2.10.5.jar`. Pushing to GitHub also builds it: see the **Actions** tab, under *Artifacts*.
 
 Needs JDK 17 to run Gradle (it downloads Java 8 for the mod itself).
 
@@ -80,7 +80,8 @@ Both players put the jar in `.minecraft/mods` with Forge 1.8.9. That's it.
 | `followerWait2` | `hub` | Where the follower waits after a dodge: `hub`, `reconnect`, or `none` (requeue right away) |
 | `hubCommand` | `/hub` | |
 | `rateLimitPattern` | matches "slow down", "too fast", "please wait", "don't spam", "cooldown"... | Server message that, while dodging a wrong match, triggers a reconnect. Player chat (lines with `: `) is ignored |
-| `reconnectDelaySeconds` | `3` | Wait after disconnecting before reconnecting |
+| `slowDownAction` | `hub` | On "slow down" while dodging: `hub` (leave via the hub, queue again) or `reconnect` |
+| `reconnectWaitSeconds` | `5` | Wait after disconnecting before reconnecting |
 | `rejoinQueueDelaySeconds` | `3` | Wait after rejoining before queueing again |
 
 ## With a duels bot (Duck Dueller)

@@ -114,7 +114,11 @@ public final class DuelCore {
         public long heartbeatMs = 15_000;
         /** "Slow down" style server message. Player chat lines are ignored. */
         public Pattern rateLimitPattern;
-        public long reconnectDelayMs = 3_000;
+        public long reconnectDelayMs = 5_000;
+        /** What to do when the server says "slow down" while dodging: "hub" (leave via the hub) or "reconnect". */
+        public String slowDownAction = "hub";
+        /** After leaving via the hub, wait this long before queueing again. */
+        public long hubRequeueDelayMs = 2_500;
         public long rejoinQueueDelayMs = 3_000;
         public long rejoinTimeoutMs = 30_000;
         public int maxReconnectTries = 3;
@@ -761,11 +765,22 @@ public final class DuelCore {
             // The server refused to let us leave the wrong match that fast.
             if (dodging && reconnect == Reconnect.NONE && s.rateLimitPattern != null
                     && !isPlayerChat(text) && s.rateLimitPattern.matcher(text).find()) {
-                p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
                 dodging = false;
-                queueAfterRejoin = true;
-                reconnectTries = 0;
-                reconnect = Reconnect.DISCONNECT_NEXT_TICK; // not inside the chat packet handler
+                if ("reconnect".equals(s.slowDownAction)) {
+                    p.note("Server won't let us leave yet. Reconnecting to dodge, then continuing...");
+                    queueAfterRejoin = true;
+                    reconnectTries = 0;
+                    reconnect = Reconnect.DISCONNECT_NEXT_TICK; // not inside the chat packet handler
+                } else {
+                    p.note("Server won't let us leave yet. Leaving through the hub, then queueing again...");
+                    dbg("Slow down: sending " + s.hubCommand + ", queueing again in " + s.hubRequeueDelayMs + "ms");
+                    hubPending = true;
+                    p.runQueueCommand(s.hubCommand);
+                    final int at = seq;
+                    schedule(s.hubRequeueDelayMs, () -> {
+                        if (seq == at && spot == Spot.QUEUED) queueIfActive();
+                    });
+                }
                 return;
             }
             Matcher m = s.sendingPattern.matcher(text);
@@ -953,10 +968,7 @@ public final class DuelCore {
             return;
         }
         dbg("Queue: " + s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)) + " (#" + seq + ")");
-        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
-            p.error("You need to be on the server to queue.");
-            cancel();
-        }
+        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) notConnected();
     }
 
     /** Leave the game without queueing, and wait for an open game to join. */
@@ -1453,10 +1465,25 @@ public final class DuelCore {
     /** Run the queue command for the current #seq (already announced to the host). */
     private void queueIfActive() {
         if (state != State.ACTIVE || spot != Spot.QUEUED) return;
-        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) {
-            p.error("You need to be on the server to queue.");
-            cancel();
+        if (!p.runQueueCommand(s.modes.getOrDefault(mode, s.modes.get(s.defaultMode)))) notConnected();
+    }
+
+    /** We wanted to queue but aren't on the server (e.g. the server dropped us): reconnect and carry on. */
+    private void notConnected() {
+        if (reconnect != Reconnect.NONE) {
+            queueAfterRejoin = true; // already reconnecting: queue once we're back
+            return;
         }
+        if (reconnectTries >= s.maxReconnectTries) {
+            p.error("Can't get back on the server. Duel cancelled.");
+            cancel();
+            return;
+        }
+        p.note("Not on the server right now. Reconnecting, then queueing again...");
+        dbg("Queue failed: not connected; reconnecting (try " + (reconnectTries + 1) + ")");
+        queueAfterRejoin = true;
+        reconnect = Reconnect.WAITING;
+        reconnectAt = now() + s.reconnectDelayMs;
     }
 
     // =====================================================================================

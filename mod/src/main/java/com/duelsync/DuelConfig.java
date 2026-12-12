@@ -95,10 +95,15 @@ public class DuelConfig {
         core.leaveFallbackMs = 1000L * c.getInt("leaveFallbackSeconds", "duels", 10, 1, 120,
                 "If told to leave but no countdown shows up (e.g. still waiting for an opponent), leave after this many seconds anyway.");
         core.rateLimitPattern = compile(c.getString("rateLimitPattern", "duels", DEFAULT_RATE_LIMIT,
-                "Regex for the server telling you to slow down when the mod tries to leave (dodge) a wrong match. The mod then disconnects, "
+                "Regex for the server telling you to slow down when the mod tries to leave (dodge) a wrong match. See slowDownAction for what happens, "
                         + "reconnects and keeps going. Player chat (lines with ': ') is ignored."), DEFAULT_RATE_LIMIT);
-        core.reconnectDelayMs = 1000L * c.getInt("reconnectDelaySeconds", "duels", 3, 1, 60,
-                "Seconds to wait after disconnecting before reconnecting.");
+        if (c.hasCategory("duels")) c.getCategory("duels").remove("reconnectDelaySeconds");
+        core.reconnectDelayMs = 1000L * c.getInt("reconnectWaitSeconds", "duels", 5, 1, 60,
+                "Seconds to wait after disconnecting before reconnecting (too quick and the server drops you again).");
+        core.slowDownAction = c.getString("slowDownAction", "duels", "hub",
+                "When the server says to slow down while dodging: hub = leave through the hub and queue again "
+                        + "(no disconnect); reconnect = disconnect and reconnect.",
+                new String[]{"hub", "reconnect"});
         core.rejoinQueueDelayMs = 1000L * c.getInt("rejoinQueueDelaySeconds", "duels", 3, 0, 60,
                 "Seconds to wait after rejoining before queueing again.");
         if (c.hasCategory("duels")) c.getCategory("duels").remove("sneakSignal");
